@@ -33,9 +33,14 @@ def main():
     index, bundles = Path(sys.argv[1]), Path(sys.argv[2])
     functions = sorted(json.loads(index.read_text(encoding='utf-8'))['functions'])
     ends = {}
+    named = {}
     for manifest in sorted(bundles.glob('*/horizon-mixin.toml')):
         rows = tomllib.loads(manifest.read_text(encoding='utf-8')).get('injection', [])
         for row in rows:
+            if 'target' not in row:
+                # A row by a hook's name: one of the old hooks, all of which are listed.
+                named.setdefault(str({k: v for k, v in row.items() if k not in ('bindings', 'helper')}), manifest.parent.name)
+                continue
             parts = plain(row['target']).split('::')
             # `Type::function`, or a free function's name with its module.
             end = '::'.join(parts[-2:])
@@ -58,6 +63,9 @@ def main():
     for end in missing:
         print(f'  not found: {end} ({", ".join(sorted(ends[end]))})', file=sys.stderr)
     print(f'  samples: {functions[:3]}', file=sys.stderr)
+    print(f'  {len(named)} kinds of rows without a target:', file=sys.stderr)
+    for row, mod in list(named.items())[:25]:
+        print(f'    {mod}: {row}', file=sys.stderr)
 
 
 if __name__ == '__main__':
