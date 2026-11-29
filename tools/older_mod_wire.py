@@ -103,10 +103,8 @@ def main():
                 path = Path(shutil.os.path.relpath(local[crate], patches / name)).as_posix()
                 manifest = tomllib.loads((local[crate] / 'Cargo.toml').read_text(encoding='utf-8'))
                 package_name = manifest['package']['name']
-                if package_name.replace('-', '_') == crate:
-                    deps.append(f'{crate} = {{ path = "{path}" }}')
-                else:
-                    deps.append(f'{crate} = {{ package = "{package_name}", path = "{path}" }}')
+                # Cargo finds a path dependency by its package's own name, dashes and all.
+                deps.append(f'{crate} = {{ package = "{package_name}", path = "{path}" }}')
             elif crate in outside:
                 deps.append(f'{crate} = {toml_value(outside[crate])}')
         # The game crate with the program's features, so the copies read them as the game does.
