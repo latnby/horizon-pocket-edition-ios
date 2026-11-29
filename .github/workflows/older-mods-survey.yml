@@ -1,0 +1,84 @@
+name: older-mods-survey
+# A reading, not a check: where each older-format mod of packaging/ios/registry/older.json inserts
+# its code into the game. One whose every insertion is at an official hook point
+# (`native_hooks::Game::native_*`) uses nothing the newer mod format lacks, and can be remade as
+# a package the mod builder compiles beside the game; one that edits the game's own functions
+# cannot, as it stands. Each file is checked against its recorded SHA-256 before it is opened, and
+# nothing in it is run. Linux; nothing is kept but the table.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/older-mods-survey.yml
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Where each mod inserts its code
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          for mod in $(python3 -c 'import json; print(" ".join(p["id"] for p in json.load(open("packaging/ios/registry/older.json"))["projects"]))'); do
+            python3 tools/ios_native_mods.py fetch packaging/ios/registry/older.json "$RUNNER_TEMP/native-$mod" "$mod" \
+              > "$RUNNER_TEMP/out/$mod.fetch.log" 2>&1 || echo "$mod: not fetched: $(tail -n 1 "$RUNNER_TEMP/out/$mod.fetch.log")"
+          done
+          python3 - "$RUNNER_TEMP" > "$RUNNER_TEMP/out/survey.json" <<'PY'
+          import json, pathlib, sys, tomllib
+          temp = pathlib.Path(sys.argv[1])
+          rows = []
+          for folder in sorted(temp.glob("native-*")):
+              mod = folder.name[len("native-"):]
+              tomls = sorted(folder.rglob("horizon-mixin.toml"))
+              if not tomls:
+                  rows.append({"id": mod, "fetched": False})
+                  continue
+              hooks, others, files, into = [], [], 0, set()
+              for path in tomls:
+                  try:
+                      data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+                  except Exception as error:
+                      others.append(f"unreadable manifest: {error}")
+                      continue
+                  for injection in data.get("injection", []):
+                      target = str(injection.get("target", ""))
+                      if "::native_hooks::Game<'_>::native_" in target:
+                          hooks.append(target.rsplit("::", 1)[-1])
+                      else:
+                          others.append(target or "(no target)")
+                  for module in data.get("module", []):
+                      into.add(str(module.get("file", "")))
+              size = sum(p.stat().st_size for p in folder.rglob("*.rs"))
+              files = sum(1 for _ in folder.rglob("*.rs"))
+              rows.append({"id": mod, "fetched": True, "hooks": len(hooks), "elsewhere": len(others),
+                           "hook_names": sorted(set(hooks)), "other_targets": sorted(set(others)),
+                           "modules_into": sorted(into), "rust_bytes": size, "rust_files": files})
+          json.dump(rows, sys.stdout, indent=1)
+          PY
+          python3 - "$RUNNER_TEMP/out/survey.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          got = [r for r in rows if r.get("fetched")]
+          only = [r for r in got if r["elsewhere"] == 0]
+          print(f"### {len(rows)} mods, {len(got)} read: {len(only)} insert at hook points only\n")
+          print("| mod | at hook points | elsewhere | Rust | first other targets |")
+          print("|---|---|---|---|---|")
+          for r in sorted(got, key=lambda r: (r["elsewhere"], r["id"])):
+              print(f"| {r['id']} | {r['hooks']} | {r['elsewhere']} | {r['rust_bytes'] // 1024} KB | {', '.join(t.split('::')[-1] for t in r['other_targets'][:3])} |")
+          for r in rows:
+              if not r.get("fetched"):
+                  print(f"\nnot read: {r['id']}")
+          PY
+          python3 -c 'import json,sys; rows=json.load(open(sys.argv[1])); got=[r for r in rows if r.get("fetched")]; print("::notice::read", len(got), "of", len(rows), "- hook points only:", " ".join(r["id"] for r in got if r["elsewhere"] == 0))' "$RUNNER_TEMP/out/survey.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: older-mods-survey
+          path: ${{ runner.temp }}/out/survey.json
+          retention-days: 14
+          if-no-files-found: warn
