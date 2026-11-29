@@ -122,7 +122,7 @@ jobs:
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
               --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
             test -n "$run"
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/prepared"
             mkdir -p "$HOME/.cache"
             tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
           fi
@@ -156,9 +156,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          python3 tools/older_mod_base.py . "$RUNNER_TEMP/base" "$RUNNER_TEMP/all" "$TOOLS" "$RUNNER_TEMP/kept"
-          echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/kept/slots.txt" >> "$GITHUB_ENV"
-          wc -l "$RUNNER_TEMP/kept/slots.txt"
+          python3 tools/older_mod_base.py . "$RUNNER_TEMP/base" "$RUNNER_TEMP/all" "$TOOLS" "$RUNNER_TEMP/prepared"
+          echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/prepared/slots.txt" >> "$GITHUB_ENV"
+          wc -l "$RUNNER_TEMP/prepared/slots.txt"
       - name: Build it (what is kept for a release)
         run: |
           set -euo pipefail
@@ -172,8 +172,8 @@ jobs:
           began=$SECONDS
           mkdir -p "$RUNNER_TEMP/asked"
           cp -R "$RUNNER_TEMP/all/$MOD" "$RUNNER_TEMP/asked/"
-          "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/kept/source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
-            --hooks "$RUNNER_TEMP/kept/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
+          "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/prepared/source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
+            --hooks "$RUNNER_TEMP/prepared/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
           cat "$RUNNER_TEMP/patch/plan.json" | head -n 40
           if python3 -c "import json,sys; sys.exit(0 if json.load(open('$RUNNER_TEMP/patch/plan.json'))['mixins'] else 1)"; then
             "$MIXINS" apply --workspace "$RUNNER_TEMP/patch/patch-workspace" --mods "$RUNNER_TEMP/patch/patch-mods" \
@@ -207,7 +207,7 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke-*.txt
             ${{ runner.temp }}/pictures/
-            ${{ runner.temp }}/kept/slots.txt
+            ${{ runner.temp }}/prepared/slots.txt
             ${{ runner.temp }}/mod-build.log
             ${{ runner.temp }}/patch/plan.json
           retention-days: 7
