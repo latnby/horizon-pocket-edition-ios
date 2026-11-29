@@ -370,6 +370,83 @@ def veinminer(p):
     p.command(f'fill {x - 1} {y} {z + 1} {x + 2} {y + 3} {z + 3} minecraft:air')
 
 
+def replant(p):
+    """Right Harvest: a right click on a grown crop harvests it and plants it again."""
+    x, y, z = p.at
+    p.command('gamemode survival')
+    p.command('clear @s')
+    p.command(f'setblock {x} {y - 1} {z + 2} minecraft:farmland')
+    p.command(f'setblock {x} {y} {z + 2} minecraft:wheat[age=7]')
+    p.home(0, 45)
+    p.say('mouse right click')
+    time.sleep(1.2)
+    said, _ = p.ask(f'execute if block {x} {y} {z + 2} minecraft:wheat[age=0]', 1.0)
+    planted = any('passed' in line.lower() for line in said)
+    p.note('a right click harvests a grown crop and plants it again', planted, f'the block afterwards: {said}')
+    p.command(f'setblock {x} {y} {z + 2} minecraft:air')
+    p.command(f'setblock {x} {y - 1} {z + 2} minecraft:stone')
+    p.command('kill @e[type=minecraft:item]')
+    p.command('gamemode creative')
+
+
+def fell(p):
+    """Treefall: a tree's bottom log broken brings the trunk down."""
+    x, y, z = p.at
+    p.command('gamemode survival')
+    p.command('clear @s')
+    p.command('give @s minecraft:diamond_axe')
+    p.say('hotbar 1')
+    p.command(f'setblock {x} {y - 1} {z + 2} minecraft:dirt')
+    for up in range(5):
+        p.command(f'setblock {x} {y + up} {z + 2} minecraft:oak_log')
+    p.command(f'fill {x - 1} {y + 4} {z + 1} {x + 1} {y + 5} {z + 3} minecraft:oak_leaves keep')
+    p.home(0, 20)
+    p.say('mouse left down')
+    time.sleep(4.0)
+    p.say('mouse left up')
+    time.sleep(2.0)
+    left = [up for up in range(5) if (p.block(x, y + up, z + 2) or '').endswith('oak_log')]
+    p.note('breaking the bottom log fells the whole trunk', not left, f'logs left at heights {left} of 0..4')
+    p.command(f'fill {x - 1} {y} {z + 1} {x + 1} {y + 6} {z + 3} minecraft:air')
+    p.command(f'setblock {x} {y - 1} {z + 2} minecraft:stone')
+    p.command('kill @e[type=minecraft:item]')
+    p.command('gamemode creative')
+
+
+def held_light(p):
+    """Dynamic Lights: a torch in the hand lights the dark around the player."""
+    x, y, z = p.at
+    p.command(f'fill {x - 4} {y} {z - 4} {x + 4} {y + 4} {z + 4} minecraft:stone hollow')
+    p.command(f'fill {x - 3} {y} {z - 3} {x + 3} {y + 3} {z + 3} minecraft:air')
+    p.command('clear @s')
+    p.home(0, 20)
+    time.sleep(1.5)
+    dark = p.shot('in-the-dark')
+    p.command('give @s minecraft:torch')
+    p.say('hotbar 1')
+    time.sleep(2.0)
+    lit = p.shot('torch-in-hand')
+    a, b = p.brightness(dark), p.brightness(lit)
+    if a is not None and b is not None:
+        p.note('a torch in the hand lights the dark', b > a * 1.3 + 2, f'brightness {a:.1f} without, {b:.1f} with')
+    p.command('clear @s')
+    p.command(f'fill {x - 4} {y} {z - 4} {x + 4} {y + 4} {z + 4} minecraft:air')
+    p.command(f'fill {x - 6} {y - 1} {z - 6} {x + 6} {y - 1} {z + 12} minecraft:stone')
+
+
+def hud_pictures(p, feature, *setup):
+    """What a mod draws over the world, pictured: after `setup`'s commands."""
+    p.command('gamemode survival')
+    for line in setup:
+        p.command(line)
+    p.home()
+    time.sleep(1.0)
+    p.pictures_of(feature, 'world')
+    p.command('effect clear @s')
+    p.command('clear @s')
+    p.command('gamemode creative')
+
+
 def bridging(p):
     """Bridging Mod (a catalog mod): a right click in the air, looking into a gap past the edge
     the player stands on, lays the held block in the gap. The gap is deeper than a hand reaches,
@@ -774,6 +851,24 @@ FEATURES = {
     'classic_zoom': [zoom],
     # The Mods edition's Zoom: Z held.
     'zoom': [lambda p: zoom(p, 'z')],
+    # The Mods edition's others.
+    'rightharvest': [replant],
+    'treefall': [fell],
+    'dynamiclights': [held_light],
+    'jade': [looked_at],
+    'smartf3': [lambda p: p.key_changes_the_picture('F3 shows the debug screen', 'f3', settle=1.0)],
+    'appleskin': [lambda p: hud_pictures(p, 'what food gives, beside the hunger bar',
+                                         'effect give @s minecraft:hunger 10 255 true', 'give @s minecraft:cooked_beef 4')],
+    'armor_status': [lambda p: hud_pictures(p, 'the armour worn, with its durability',
+                                            'item replace entity @s armor.head with minecraft:diamond_helmet',
+                                            'item replace entity @s armor.chest with minecraft:iron_chestplate')],
+    'biomecompass': [lambda p: hud_pictures(p, 'the biome and the compass')],
+    'coords_hud': [lambda p: hud_pictures(p, 'the coordinates')],
+    'status_effect_hud': [lambda p: hud_pictures(p, 'the effects with their time',
+                                                 'effect give @s minecraft:speed 60 1', 'effect give @s minecraft:night_vision 60 0')],
+    'enchantmenthints': [lambda p: inventory_pictures(p, 'what an enchantment does',
+                                                      ['minecraft:diamond_sword[enchantments={sharpness:3}]',
+                                                       'minecraft:enchanted_book[stored_enchantments={mending:1}]'])],
     'fullbright_horizon': [fullbright],
     'fullbright_nofog': [fullbright,
                          lambda p: p.key_changes_the_picture('N takes the fog away', 'n', settle=1.5),
