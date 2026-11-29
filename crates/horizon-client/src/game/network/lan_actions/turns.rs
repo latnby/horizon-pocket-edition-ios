@@ -21,6 +21,10 @@ impl Game<'_> {
         conn: u32,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, TurnRefused> {
+        // Horizon PE: the old hook here too. A player's turns come this way, not through
+        // `enter_guest`, and a mod made for the old hook reads the player's state at each one
+        // (Invisible Frames its sneak): without it that state was only ever a command's.
+        self.old_enter_guest(conn);
         let swap = self.enter_guest_at(gi, conn, self.dim)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::game::dedicated::crash_fixture("guest", || {

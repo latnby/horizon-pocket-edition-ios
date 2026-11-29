@@ -302,24 +302,26 @@ def freecam(p, key='f4'):
 def toggle_sprint(p):
     """V switches sprinting on and off, C sneaking (the mod's own keys), and the corner says so."""
     p.command('gamemode survival')
+    # Short walks: the wall of the scene is five blocks ahead.
+    short = 0.8
     p.home()
-    plain = p.walk()
+    plain = p.walk(short)
     p.home()
     p.say('key ctrl down')
-    held = p.walk()
+    held = p.walk(short)
     p.say('key ctrl up')
     p.home()
     p.tap('v', 0.6)
     p.shot('after-v')
-    sprint = p.walk()
+    sprint = p.walk(short)
     p.tap('v', 0.6)
     p.home()
     p.tap('c', 0.8)
     p.shot('after-c')
-    sneak = p.walk()
+    sneak = p.walk(short)
     p.tap('c', 0.6)
     p.home()
-    after = p.walk()
+    after = p.walk(short)
     all_ = f'a walk goes {plain:.2f}, with the sprint key held {held:.2f}, after V {sprint:.2f}, after C {sneak:.2f}, with both off again {after:.2f}'
     p.note('V makes a walk a sprint', sprint > plain * 1.15, all_)
     p.note('C makes a walk a sneak', sneak < plain * 0.6, all_)
@@ -420,7 +422,7 @@ def fence_perch(p):
     while time.monotonic() - began < 2.5:
         at = p.position()
         top = max(top, at[1])
-        if at[2] >= z + 1.3:
+        if at[2] >= z + 1.15 and at[1] >= y + 0.9:
             over = True
             break
         time.sleep(0.02)
@@ -561,7 +563,7 @@ def looked_at(p):
     p.home()
     p.command(f'summon minecraft:pig {x + 0.5} {y} {z + 2.5} {{NoAI:1b}}')
     time.sleep(1.0)
-    p.home(0, 15)
+    p.home(0, 30)
     pig = p.shot('looking-at-a-pig')
     e = p.differ(sky, pig, box=(0.3, 0.0, 0.7, 0.14))
     p.command('kill @e[type=minecraft:pig]')
@@ -579,17 +581,23 @@ def elytra(p):
     p.command('gamemode survival')
     p.command('effect give @s minecraft:resistance 300 4 true')
     p.command('item replace entity @s armor.chest with minecraft:elytra')
-    p.command(f'tp @s {x + 0.5} {y + 110} {z + 0.5} 0 15')
+    p.command(f'tp @s {x + 0.5} {y + 200} {z + 0.5} 0 10')
     time.sleep(0.8)
-    p.say('key space tap')
-    time.sleep(1.2)
+    # The jump key pressed while falling opens the wings: held a moment, as a finger holds it.
+    p.say('key space down')
+    time.sleep(0.2)
+    p.say('key space up')
+    time.sleep(1.5)
     p.tap('f5', 0.6)
+    first = (p.say('status').get('player') or {}).get('position', [0, 0, 0])
     p.shot('gliding')
-    time.sleep(0.8)
     p.shot('gliding-later')
     state = p.say('status').get('player') or {}
-    p.note('trails behind the elytra (pictures)', None,
-           f'while the pictures were taken the player was at y {state.get("position", [0, 0, 0])[1]:.0f}, health {state.get("health")}')
+    last = state.get('position', [0, 0, 0])
+    forward = math.dist((first[0], first[2]), (last[0], last[2]))
+    p.note('the player glides for the pictures', forward > 3 and last[1] > y + 20,
+           f'from {[round(v) for v in first]} to {[round(v) for v in last]} between the pictures, health {state.get("health")}; {sorted(state)}')
+    p.note('trails behind the elytra (pictures)', None, 'pictures taken for a person to look at')
     p.tap('f5', 0.3)
     p.tap('f5', 0.3)
     p.command('gamemode creative')
@@ -608,10 +616,14 @@ def eating(p):
     p.home()
     p.shot('bread-in-the-hand')
     p.say('mouse right down')
-    for i, wait in enumerate((0.35, 0.4, 0.4, 0.3)):
-        time.sleep(wait)
+    # One bread takes a second and a half: the pictures one after another, as fast as they come.
+    began = time.monotonic()
+    times = []
+    for i in range(6):
         p.shot(f'eating-{i + 1}')
+        times.append(round(time.monotonic() - began, 2))
     p.say('mouse right up')
+    p.note('when the pictures were taken, seconds into the eating', None, times)
     p.note('the food in the hand shows bitten frames', None, 'pictures taken for a person to look at')
     p.command('effect clear @s')
     p.command('gamemode creative')

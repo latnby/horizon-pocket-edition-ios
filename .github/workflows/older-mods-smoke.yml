@@ -110,36 +110,36 @@ jobs:
         mod:
           - atlas
           # - ayynoxs_map_pack
-          - chat_animation
-          - classic_zoom
+          # - chat_animation
+          # - classic_zoom
           # - connected_textures
           # - distant_horizons
           - eatinganimation
           - elytratrails
           # - fair_freecam
           - fence_perch
-          - fullbright_horizon
+          # - fullbright_horizon
           # - fullbright_nofog
           # - held_item_info
-          - horizon_physics
-          - inventory_profiles
+          # - horizon_physics
+          # - inventory_profiles
           - invisible_frames
           # - jei
           # - killc
           # - light_overlay
           - lookat
-          - mod_menu
+          # - mod_menu
           # - rarity_borders
-          - resourcify
+          # - resourcify
           # - rider_hud
-          - rmotd
+          # - rmotd
           # - serverify
           # - shulker_peek
-          - stuck
+          # - stuck
           - toggle_sprint
           # - veinminer
-          # - waymap
-          - waypoints
+          - waymap
+          # - waypoints
     env:
       MOD: ${{ matrix.mod }}
     steps:
