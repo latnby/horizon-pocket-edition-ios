@@ -2,13 +2,12 @@
 """Does the game run with an older-format mod compiled into it?
 
 `native-mods-check` says a mod applies to this source and compiles. This plays the game built with
-it, for the desktop, as a player's first minutes go: the title, a new world, looking round,
-walking, jumping, hitting a block, the inventory, the chat, the keys mods take for their own
-(each tapped, and whatever screen one opens closed again), the pause menu, then leaving the world
-and opening it again from its save. The mod's hooks run on every tick and frame of that.
-
-Then what the mod is for is tried (tools/older_mod_features.py): the thing done, and what came of
-it measured or pictured. `--pictures DIR` keeps the pictures.
+it, for the desktop. First what the mod is for is tried (tools/older_mod_features.py): the thing
+done, and what came of it measured or pictured; `--pictures DIR` keeps the pictures. Then a
+player's first minutes: looking round, walking, jumping, hitting a block, the inventory, the chat,
+the keys mods take for their own (each tapped, and whatever screen one opens closed again), the
+pause menu, then leaving the world and opening it again from its save. The mod's hooks run on
+every tick and frame of that.
 
 It passes when the game answered throughout, never panicked, and the world opened both times;
 with `--strict`, also only when no measured feature failed. What the pictures show is a person's
@@ -108,11 +107,14 @@ def main():
         game = wu.Game(side, home)
         log = ''
         try:
-            wu.open_world(game)
-            report['first'] = play(game, args.seconds)
             pictures = (args.pictures or Path(directory) / 'pictures').resolve()
+            older_mod_features.title(game, pictures, args.mod)
+            wu.open_world(game)
+            # What the mod is for first, in a game nothing has been pressed in: the keys tapped
+            # in `play` switch things on that a feature's check would then find switched.
             report['features'] = older_mod_features.run(game, pictures, args.mod)
             back_to_the_world(game)
+            report['first'] = play(game, args.seconds)
             wu.close_world(game)
             # The world as the game with the mod saved it opens again.
             wu.open_world(game)

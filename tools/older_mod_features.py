@@ -2,12 +2,16 @@
 """What each older-format mod is for, tried: tools/older_mod_smoke.py plays the game with a mod
 compiled in, and this does the thing the mod exists to do and looks at what came of it.
 
+What to do comes from each mod's own description and source (its keys, its commands, where its
+button is), not from a guess: a test that presses the wrong thing says nothing about the mod.
+
 Two kinds of look. Where the mod changes the game itself, the result is measured through the
 control socket (a block that is gone, where the player stands, what the chat answered, how far a
 walk went). Where it draws, pictures are taken of the scene before and after (`screenshot`), their
 difference is measured against the difference of two pictures of the same scene (the game's own
 restlessness), and the pictures are kept for a person to look at: a number says that something
-changed, not that it is right.
+changed, not that it is right. A mod's own screen (`mod`) is not in a screenshot: the game says
+that it opened, and no more.
 
 Each check gives {"feature", "ok", "detail"}: ok True or False where it measured, None where only
 pictures were taken. Nothing here fails the run by itself: the caller decides.
@@ -55,11 +59,13 @@ class Probe:
         time.sleep(wait)
 
     def close_screens(self):
-        for _ in range(4):
+        for _ in range(5):
             if self.screen() == 'playing':
                 return True
             self.say('key esc tap')
             time.sleep(0.4)
+        self.say('resume')
+        time.sleep(0.4)
         return self.screen() == 'playing'
 
     def shot(self, name):
@@ -108,6 +114,12 @@ class Probe:
         ok = d > max(3 * noise, 0.6)
         return self.note(feature, ok, f'changed by {d:.2f}, the scene by itself by {noise:.2f}')
 
+    def same(self, feature, before, after, most=2.5):
+        d = self.differ(before, after)
+        if d is None:
+            return self.note(feature, None, 'pictures taken, not compared')
+        return self.note(feature, d < most, f'differs from before by {d:.2f}')
+
     def note(self, feature, ok, detail):
         self.results.append({'feature': feature, 'ok': ok, 'detail': str(detail)[:400]})
         return ok
@@ -136,11 +148,14 @@ class Probe:
         return self.at
 
     def home(self, yaw=0, pitch=0):
+        """Back on the spot, no key held, looking the given way: the teleport carries the view,
+        or it would bring back the one before it."""
         x, y, z = self.at
-        self.say('key w up')
-        self.command(f'tp @s {x + 0.5} {y} {z + 0.5}')
+        self.say('release')
+        self.command(f'tp @s {x + 0.5} {y} {z + 0.5} {yaw} {pitch}')
+        time.sleep(0.4)
         self.say(f'look {yaw} {pitch}')
-        time.sleep(0.6)
+        time.sleep(0.5)
 
     def walk(self, seconds=1.5):
         """How far a walk forward of `seconds` goes."""
@@ -155,6 +170,26 @@ class Probe:
     def said_since(self, before):
         now = self.chat(20)
         return [line for line in now if line not in before]
+
+    def ask(self, text, wait=1.2):
+        """What the chat says to a command, with the game's own answers to commands shown."""
+        self.command('gamerule send_command_feedback true')
+        time.sleep(0.2)
+        before = self.chat(20)
+        answer = self.command(text)
+        time.sleep(wait)
+        said = self.said_since(before)
+        self.command('gamerule send_command_feedback false')
+        return said, answer
+
+    def options(self, page=''):
+        """A picture of a page of the Options, which mods add their buttons and rows to."""
+        self.close_screens()
+        self.say(f'options {page}'.strip())
+        time.sleep(1.2)
+        path = self.shot(f'options-{page or "main"}')
+        self.close_screens()
+        return path
 
     # --- the features -----------------------------------------------------------------------
     def key_changes_the_picture(self, feature, key, hold=False, settle=1.5, night=False, release=True):
@@ -192,10 +227,7 @@ class Probe:
         return opened
 
     def command_answers(self, feature, text):
-        before = self.chat(20)
-        answer = self.command(text)
-        time.sleep(1.2)
-        said = self.said_since(before)
+        said, answer = self.ask(text)
         unknown = any('nknown' in line or 'ncorrect' in line for line in said) or 'error' in answer
         self.note(feature, bool(said) and not unknown if said or unknown else None,
                   f'/{text}: {said or answer}')
@@ -208,30 +240,43 @@ class Probe:
 
 
 def zoom(p, key='v'):
-    ok, before, after = p.key_changes_the_picture('zoom while the key is held', key, hold=True, settle=0.8)
-    back = p.shot('zoom-released')
-    d = p.differ(before, back)
-    if d is not None:
-        p.note('the view returns when the key is let go', d < 2.5, f'differs from before by {d:.2f}')
+    p.home()
+    p.say(f'key {key} up')
+    time.sleep(0.6)
+    before = p.shot('zoom-before')
+    again = p.shot('zoom-before2')
+    p.say(f'key {key} down')
+    time.sleep(0.8)
+    held = p.shot('zoom-held')
+    p.changed('the view zooms while the key is held', before, held, again)
+    p.say(f'key {key} up')
+    time.sleep(0.8)
+    p.same('the view returns when the key is let go', before, p.shot('zoom-released'))
+    # A press and a release in the same instant, as a quick tap on a touch button is.
+    p.tap(key, 1.0)
+    p.same('a quick tap leaves the view as it was', before, p.shot('zoom-after-a-tap'))
+    p.say(f'key {key} up')
 
 
 def fullbright(p, key='g'):
+    """The key switches the brightness: whichever way it stands first, a press changes the
+    night's picture clearly and a second press puts it back."""
     p.command('time set 18000')
     time.sleep(1.5)
     p.home()
-    dark = p.shot('night')
+    first = p.shot('night')
     p.tap(key)
     time.sleep(2.5)
-    lit = p.shot('night-after-key')
-    a, b = p.brightness(dark), p.brightness(lit)
-    if a is not None and b is not None:
-        p.note(f'the night is brighter after {key}', b > a * 1.25 + 1, f'brightness {a:.1f} to {b:.1f}')
+    second = p.shot('night-after-key')
     p.tap(key)
     time.sleep(2.5)
-    off = p.shot('night-key-again')
-    c = p.brightness(off)
-    if a is not None and c is not None:
-        p.note(f'{key} again puts the night back', abs(c - a) < max(3.0, a * 0.15), f'brightness {a:.1f}, then {c:.1f}')
+    third = p.shot('night-key-again')
+    a, b, c = p.brightness(first), p.brightness(second), p.brightness(third)
+    if None not in (a, b, c):
+        low, high = min(a, b), max(a, b)
+        p.note(f'{key} switches the night between dark and bright', high > low * 1.25 + 1,
+               f'brightness {a:.1f}, after the key {b:.1f}')
+        p.note(f'{key} again puts it back', abs(c - a) < max(3.0, a * 0.15), f'brightness {a:.1f}, then {c:.1f}')
     p.command('time set 6000')
 
 
@@ -255,20 +300,31 @@ def freecam(p, key='f4'):
 
 
 def toggle_sprint(p):
+    """V switches sprinting on and off, C sneaking (the mod's own keys), and the corner says so."""
+    p.command('gamemode survival')
     p.home()
     plain = p.walk()
-    found = {}
-    for key in ('c', 'v'):
-        p.home()
-        p.tap(key)
-        found[key] = p.walk()
-        p.shot(f'toggled-{key}')
-        p.tap(key)
     p.home()
-    fast = [k for k, d in found.items() if d > plain * 1.2]
-    slow = [k for k, d in found.items() if d < plain * 0.6]
-    p.note('a toggle key makes a walk a sprint', bool(fast), f'a walk goes {plain:.2f}; after each key: {found}')
-    p.note('a toggle key makes a walk a sneak', bool(slow), f'a walk goes {plain:.2f}; after each key: {found}')
+    p.say('key ctrl down')
+    held = p.walk()
+    p.say('key ctrl up')
+    p.home()
+    p.tap('v', 0.6)
+    p.shot('after-v')
+    sprint = p.walk()
+    p.tap('v', 0.6)
+    p.home()
+    p.tap('c', 0.8)
+    p.shot('after-c')
+    sneak = p.walk()
+    p.tap('c', 0.6)
+    p.home()
+    after = p.walk()
+    all_ = f'a walk goes {plain:.2f}, with the sprint key held {held:.2f}, after V {sprint:.2f}, after C {sneak:.2f}, with both off again {after:.2f}'
+    p.note('V makes a walk a sprint', sprint > plain * 1.15, all_)
+    p.note('C makes a walk a sneak', sneak < plain * 0.6, all_)
+    p.note('with both switched off a walk is a walk again', abs(after - plain) < plain * 0.15, all_)
+    p.command('gamemode creative')
 
 
 def veinminer(p):
@@ -309,18 +365,21 @@ def veinminer(p):
 
 
 def stuck(p):
+    """/escape and /stuck are the same way out; the mod makes a player wait between two uses
+    (30 seconds as it comes), so each is tried with that wait behind it."""
     x, y, z = p.at
-    p.command(f'fill {x - 1} {y} {z - 1} {x + 1} {y + 2} {z + 1} minecraft:stone')
-    p.command(f'fill {x} {y} {z} {x} {y + 1} {z} minecraft:air')
-    p.home()
-    before = p.position()
-    for word in ('stuck', 'escape'):
-        p.command_answers(f'/{word} answers', word)
-        time.sleep(1.5)
-        now = p.position()
-        p.note(f'/{word} moves the player out', math.dist(before, now) > 0.9, f'from {before} to {now}')
+    for i, word in enumerate(('escape', 'stuck')):
+        if i:
+            time.sleep(32)
+        p.command(f'fill {x - 1} {y} {z - 1} {x + 1} {y + 2} {z + 1} minecraft:stone')
+        p.command(f'fill {x} {y} {z} {x} {y + 1} {z} minecraft:air')
         p.home()
-    p.command(f'fill {x - 1} {y} {z - 1} {x + 1} {y + 2} {z + 1} minecraft:air')
+        before = p.position()
+        said, answer = p.ask(word, 1.5)
+        now = p.position()
+        p.note(f'/{word} moves the player out', math.dist(before, now) > 0.9, f'from {before} to {now}; said {said or answer}')
+        p.command(f'fill {x - 1} {y} {z - 1} {x + 1} {y + 2} {z + 1} minecraft:air')
+    p.home()
 
 
 def killc(p):
@@ -340,62 +399,137 @@ def killc(p):
     p.command('gamemode creative')
 
 
+def motd(p):
+    """The commands the mod's description gives: /motd alone is not one of them."""
+    for text in ('motd create smoke Hello from the smoke test', 'motd reload', 'randommotd'):
+        p.command_answers(f'/{text.split(" Hello")[0]} answers', text)
+
+
 def fence_perch(p):
+    """From a standstill before a fence: forward and jump, forward let go once over the fence.
+    With the mod the player stands on it, a block up; without, the fence is too high to jump."""
     x, y, z = p.at
     p.command('gamemode survival')
-    p.command(f'setblock {x} {y} {z + 1} minecraft:oak_fence')
+    p.command(f'fill {x - 1} {y} {z + 1} {x + 1} {y} {z + 1} minecraft:oak_fence')
     p.home()
+    time.sleep(0.5)
     p.say('key w down')
     p.say('key space down')
-    time.sleep(1.2)
-    p.say('key space up')
+    top, over = y, False
+    began = time.monotonic()
+    while time.monotonic() - began < 2.5:
+        at = p.position()
+        top = max(top, at[1])
+        if at[2] >= z + 1.3:
+            over = True
+            break
+        time.sleep(0.02)
     p.say('key w up')
-    time.sleep(0.8)
+    p.say('key space up')
+    time.sleep(1.2)
     now = p.position()
     p.shot('on-the-fence')
-    p.note('a jump from a standstill lands on the fence', now[1] >= y + 1.4, f'feet at y {now[1]:.2f}, the ground at {y}')
+    on_it = abs(now[1] - (y + 1)) < 0.2 and z + 1.0 <= now[2] <= z + 2.0
+    p.note('a jump from a standstill lands on the fence', on_it,
+           f'feet at y {now[1]:.2f} z {now[2]:.2f} (the ground at y {y}, the fence at z {z + 1} to {z + 2}); highest {top:.2f}; got over it: {over}')
     p.command('gamemode creative')
-    p.command(f'setblock {x} {y} {z + 1} minecraft:air')
+    p.command(f'fill {x - 1} {y} {z + 1} {x + 1} {y} {z + 1} minecraft:air')
+    p.home()
 
 
 def frames(p):
+    """Sneak and right-click a frame that holds something: the frame goes, the item stays. The
+    mod reads the sneak from the world's own player, so the sneak is held a moment first."""
     x, y, z = p.at
     p.command(f'setblock {x} {y + 1} {z + 2} minecraft:stone')
     p.command(f'summon minecraft:item_frame {x} {y + 1} {z + 1} {{Facing:2b,Item:{{id:"minecraft:diamond",count:1}}}}')
-    p.home()
-    before = p.shot('frame')
-    again = p.shot('frame2')
-    p.say('key shift down')
-    p.say('mouse right click')
-    p.say('key shift up')
-    time.sleep(1.0)
-    after = p.shot('frame-hidden')
-    p.changed('a sneak right click hides the frame', before, after, again, box=(0.3, 0.2, 0.7, 0.8))
-    p.command('kill @e[type=minecraft:item_frame]')
-    p.command(f'setblock {x} {y + 1} {z + 2} minecraft:air')
-
-
-def sort_inventory(p, key='r'):
     p.command('gamemode survival')
     p.command('clear @s')
-    for item in ('cobblestone 5', 'diamond 2', 'apple 3', 'stone 7', 'arrow 9', 'bread 1', 'cobblestone 11'):
-        p.command(f'give @s minecraft:{item}')
     p.home()
-    p.tap('e', 0.8)
-    before = p.shot('inventory')
-    again = p.shot('inventory2')
-    p.tap(key, 0.8)
-    after = p.shot('inventory-sorted')
-    p.changed(f'{key} in the inventory sorts it', before, after, again, box=(0.2, 0.2, 0.8, 0.95))
-    p.close_screens()
+    time.sleep(0.5)
+    before = p.shot('frame')
+    again = p.shot('frame2')
+
+    def sneak_click():
+        p.say('key shift down')
+        time.sleep(1.0)
+        p.say('mouse right click')
+        time.sleep(0.5)
+        p.say('key shift up')
+        time.sleep(1.0)
+
+    def marked():
+        said, answer = p.ask('data get entity @e[type=minecraft:item_frame,limit=1,sort=nearest]', 1.0)
+        text = ' '.join(said) or str(answer)
+        return ('Invisible: 1b' in text, 'ItemRotation: 0b' in text or 'ItemRotation' not in text, text[-260:])
+
+    sneak_click()
+    after = p.shot('frame-hidden')
+    p.changed('a sneak right click changes the frame in the picture', before, after, again, box=(0.3, 0.2, 0.7, 0.8))
+    hidden, unturned, text = marked()
+    p.note('a sneak right click hides the frame', hidden, f'the world says: {text}')
+    p.note('and does not turn the item instead', unturned, f'the world says: {text}')
+    sneak_click()
+    hidden, _, text = marked()
+    p.shot('frame-shown-again')
+    p.note('a second one shows the frame again', not hidden, f'the world says: {text}')
+    p.command('kill @e[type=minecraft:item_frame]')
+    p.command('kill @e[type=minecraft:item]')
+    p.command(f'setblock {x} {y + 1} {z + 2} minecraft:air')
     p.command('gamemode creative')
 
 
-def maps(p, keys):
+def sort_inventory(p, key='r'):
+    """R with the inventory open sorts the rows above the hotbar (not the hotbar): things are
+    laid in them out of order, with two part stacks of one kind to be made one."""
+    p.command('gamemode survival')
+    p.command('clear @s')
+    laid = ((5, 'cobblestone 5'), (11, 'diamond 2'), (20, 'apple 3'), (2, 'stone 7'), (26, 'arrow 9'),
+            (14, 'cobblestone 11'), (23, 'bread 1'))
+    for slot, item in laid:
+        p.command(f'item replace entity @s inventory.{slot} with minecraft:{item}')
     p.home()
+    p.tap('e', 1.0)
+    on = p.screen()
+    before = p.shot('inventory')
+    again = p.shot('inventory2')
+    p.tap(key, 1.5)
+    after = p.shot('inventory-sorted')
+    p.changed(f'{key} in the inventory sorts it', before, after, again, box=(0.2, 0.2, 0.8, 0.95))
+    p.note('the inventory was open for it', on == 'inventory', f'the screen was {on}')
+    p.close_screens()
+    p.command('clear @s')
+    p.command('gamemode creative')
+
+
+def maps(p, keys, wait=3.0):
+    p.home()
+    time.sleep(wait)
     p.pictures_of('the map in the corner of the world', 'world')
     for key in keys:
         p.key_opens_a_screen(f'the key {key} opens a screen', key)
+
+
+def waypoints(p):
+    """N makes a waypoint where the player stands (Enter saves it), M lists them, and in the world
+    it shows its name and distance."""
+    x, y, z = p.at
+    p.home()
+    before = p.shot('no-waypoint-yet')
+    p.tap('n', 1.0)
+    on = p.screen()
+    p.note('N opens the new waypoint', on not in (None, 'playing'), f'the screen was {on}')
+    p.tap('enter', 1.0)
+    p.close_screens()
+    # From six blocks back, the waypoint is ahead.
+    p.command(f'tp @s {x + 0.5} {y} {z - 5.5} 0 0')
+    time.sleep(1.0)
+    p.say('look 0 0')
+    time.sleep(0.8)
+    there = p.shot('waypoint-ahead')
+    p.note('the waypoint shows in the world (pictures)', None, f'against the place without one: differs by {p.differ(before, there)}')
+    p.key_opens_a_screen('M opens the list', 'm')
+    p.home()
 
 
 def inventory_pictures(p, feature, give=()):
@@ -413,14 +547,26 @@ def inventory_pictures(p, feature, give=()):
 
 
 def looked_at(p):
-    p.home(0, 0)
-    p.say('look 0 -80')
-    time.sleep(0.8)
+    """The box at the top names what the crosshair is on: the gold block, then a pig, and
+    nothing while the sky is looked at."""
+    x, y, z = p.at
+    p.home(0, -80)
     sky = p.shot('looking-at-the-sky')
-    p.home(0, 5)
+    p.command(f'tp @s {x + 0.5} {y} {z + 3.5} 0 0')
+    time.sleep(0.6)
+    p.say('look 0 0')
+    time.sleep(0.8)
     block = p.shot('looking-at-gold')
-    d = p.differ(sky, block, box=(0.3, 0.0, 0.7, 0.2))
-    p.note('what is looked at is named at the top (pictures)', None, f'top of the screen differs by {d}')
+    d = p.differ(sky, block, box=(0.3, 0.0, 0.7, 0.14))
+    p.home()
+    p.command(f'summon minecraft:pig {x + 0.5} {y} {z + 2.5} {{NoAI:1b}}')
+    time.sleep(1.0)
+    p.home(0, 15)
+    pig = p.shot('looking-at-a-pig')
+    e = p.differ(sky, pig, box=(0.3, 0.0, 0.7, 0.14))
+    p.command('kill @e[type=minecraft:pig]')
+    p.note('what is looked at is named at the top (pictures)', None,
+           f'the top of the screen differs from the sky\'s by {d} on a block, {e} on a pig')
 
 
 def light_overlay(p):
@@ -428,21 +574,28 @@ def light_overlay(p):
 
 
 def elytra(p):
+    """A glide from high up, seen from behind. Nothing can hurt the player in it."""
     x, y, z = p.at
-    p.command('item replace entity @s armor.chest with minecraft:elytra')
     p.command('gamemode survival')
-    p.command(f'tp @s {x + 0.5} {y + 60} {z + 0.5}')
-    time.sleep(0.6)
+    p.command('effect give @s minecraft:resistance 300 4 true')
+    p.command('item replace entity @s armor.chest with minecraft:elytra')
+    p.command(f'tp @s {x + 0.5} {y + 110} {z + 0.5} 0 15')
+    time.sleep(0.8)
     p.say('key space tap')
-    time.sleep(0.3)
-    p.say('key space tap')
-    time.sleep(0.6)
-    p.tap('f5', 0.5)
-    p.pictures_of('trails behind the elytra', 'gliding')
+    time.sleep(1.2)
+    p.tap('f5', 0.6)
+    p.shot('gliding')
+    time.sleep(0.8)
+    p.shot('gliding-later')
+    state = p.say('status').get('player') or {}
+    p.note('trails behind the elytra (pictures)', None,
+           f'while the pictures were taken the player was at y {state.get("position", [0, 0, 0])[1]:.0f}, health {state.get("health")}')
     p.tap('f5', 0.3)
     p.tap('f5', 0.3)
     p.command('gamemode creative')
     p.home()
+    p.command('effect clear @s')
+    p.command('item replace entity @s armor.chest with minecraft:air')
 
 
 def eating(p):
@@ -453,12 +606,11 @@ def eating(p):
     p.say('hotbar 1')
     time.sleep(6.0)
     p.home()
+    p.shot('bread-in-the-hand')
     p.say('mouse right down')
-    time.sleep(0.5)
-    p.shot('eating-start')
-    time.sleep(0.6)
-    p.shot('eating-middle')
-    time.sleep(0.6)
+    for i, wait in enumerate((0.35, 0.4, 0.4, 0.3)):
+        time.sleep(wait)
+        p.shot(f'eating-{i + 1}')
     p.say('mouse right up')
     p.note('the food in the hand shows bitten frames', None, 'pictures taken for a person to look at')
     p.command('effect clear @s')
@@ -478,13 +630,35 @@ def riding(p):
 
 
 def physics(p):
-    p.command('summon minecraft:pig ~ ~ ~2 {NoAI:1b}')
-    time.sleep(0.5)
+    """A block broken, a thing dropped and a pig killed, each pictured as it happens and a moment
+    after; and the Options, where the mod's own settings button is."""
+    x, y, z = p.at
+    p.options()
+    p.command(f'setblock {x} {y} {z + 2} minecraft:oak_planks')
+    p.home(0, 30)
+    p.shot('block')
+    p.say('mouse left click')
+    time.sleep(0.15)
+    p.shot('block-broken')
+    time.sleep(0.6)
+    p.shot('block-broken-later')
+    p.command('give @s minecraft:diamond 5')
+    p.say('hotbar 1')
+    p.home(0, 20)
+    p.tap('q', 1.2)
+    p.shot('item-dropped')
+    p.command('kill @e[type=minecraft:item]')
+    p.command(f'summon minecraft:pig {x + 0.5} {y} {z + 2.5} {{NoAI:1b}}')
+    time.sleep(0.6)
     p.home(0, 20)
     p.shot('pig')
     p.command('kill @e[type=minecraft:pig]')
-    time.sleep(0.4)
-    p.pictures_of('a creature falls as a ragdoll', 'pig-killed')
+    for i, wait in enumerate((0.25, 0.5, 0.8)):
+        time.sleep(wait)
+        p.shot(f'pig-killed-{i + 1}')
+    p.note('blocks crumble, items lie flat, a creature falls as a ragdoll', None, 'pictures taken for a person to look at')
+    p.command('kill @e[type=minecraft:item]')
+    p.command('clear @s')
 
 
 def far_terrain(p):
@@ -498,12 +672,21 @@ def far_terrain(p):
 
 
 def chat_pictures(p):
+    """A line of chat pictured as it comes in and when it has settled; the chat as it opens; and
+    the Options, where the mod's settings button is."""
+    p.options()
     p.home()
-    p.say('chat one line of chat')
-    time.sleep(0.15)
+    p.say('chat first line of chat')
+    time.sleep(1.5)
+    p.say('chat second line of chat')
     p.shot('chat-arriving')
-    time.sleep(1.0)
-    p.pictures_of('a chat line animates in', 'chat-arrived')
+    time.sleep(1.2)
+    p.shot('chat-arrived')
+    p.tap('t', 0.05)
+    p.shot('chat-opening')
+    time.sleep(0.8)
+    p.shot('chat-open')
+    p.note('a chat line slides in and the input field rises', None, 'pictures taken for a person to look at')
     p.close_screens()
 
 
@@ -514,13 +697,20 @@ def menus(p):
     p.close_screens()
 
 
+def options_pictures(p, *pages):
+    for page in pages:
+        p.options(page)
+    p.note(f'the Options ({", ".join(page or "main" for page in pages)})', None, 'pictures taken for a person to look at')
+
+
 def as_it_is(p):
     """The game without any mod, in the scenes the mods' pictures are taken in: what to hold a
-    mod's pictures against."""
+    mod's pictures against, and what the measured checks say when nothing is there to do them."""
     p.pictures_of('the world', 'world')
     looked_at(p)
     inventory_pictures(p, 'the inventory', ['minecraft:enchanted_golden_apple', 'minecraft:diamond_sword', 'minecraft:shulker_box'])
     menus(p)
+    options_pictures(p, '', 'packs')
     p.command('time set 18000')
     time.sleep(1.5)
     p.home()
@@ -528,8 +718,16 @@ def as_it_is(p):
     p.command('time set 6000')
     p.home(20, 0)
     p.pictures_of('the glass wall', 'glass-wall')
+    p.home()
     plain = p.walk()
     p.note('how far a plain walk goes', None, f'{plain:.2f}')
+    fence_perch(p)
+    frames(p)
+    sort_inventory(p)
+    eating(p)
+    physics(p)
+    chat_pictures(p)
+    elytra(p)
 
 
 FEATURES = {
@@ -545,15 +743,14 @@ FEATURES = {
     'veinminer': [veinminer],
     'stuck': [stuck],
     'killc': [killc],
-    'rmotd': [lambda p: p.command_answers('/motd answers', 'motd'),
-              lambda p: p.command_answers('/randommotd answers', 'randommotd')],
+    'rmotd': [motd],
     'fence_perch': [fence_perch],
     'invisible_frames': [frames],
     'inventory_profiles': [sort_inventory],
     'light_overlay': [light_overlay],
-    'waypoints': [lambda p: maps(p, ['n', 'm'])],
+    'waypoints': [waypoints],
     'waymap': [lambda p: maps(p, ['m', 'n', 'b'])],
-    'atlas': [lambda p: maps(p, ['m', 'b', 'h']), lambda p: p.command_answers('/atlas answers', 'atlas')],
+    'atlas': [lambda p: maps(p, ['m', 'u', 'y'], wait=6.0), lambda p: p.command_answers('/atlas help answers', 'atlas help')],
     'ayynoxs_map_pack': [lambda p: maps(p, ['m', 'b', 'i'])],
     'jei': [lambda p: inventory_pictures(p, 'the item list beside the inventory', ['minecraft:iron_ingot 3'])],
     'rarity_borders': [lambda p: inventory_pictures(
@@ -561,8 +758,8 @@ FEATURES = {
     'shulker_peek': [lambda p: inventory_pictures(p, 'a shulker box in the inventory (its tooltip needs a pointer)', ['minecraft:shulker_box'])],
     'held_item_info': [lambda p: inventory_pictures(p, 'the held item is described above the hotbar', ['minecraft:diamond_sword'])],
     'lookat': [looked_at],
-    'mod_menu': [menus, lambda p: p.command_answers('/mods answers', 'mods')],
-    'resourcify': [menus],
+    'mod_menu': [lambda p: options_pictures(p, '')],
+    'resourcify': [lambda p: options_pictures(p, 'packs')],
     'serverify': [lambda p: p.key_opens_a_screen('F8 opens the server finder', 'f8'), menus],
     'connected_textures': [lambda p: (p.home(20, 0), p.pictures_of('glass joins its neighbours', 'glass-wall'))],
     'distant_horizons': [far_terrain],
@@ -574,9 +771,17 @@ FEATURES = {
 }
 
 
+def title(game, out, mod):
+    """A picture of the title screen, where some mods put a button or a first-start page."""
+    probe = Probe(game, out, mod)
+    time.sleep(2.0)
+    return probe.shot('title')
+
+
 def run(game, out, mod):
     """Tries `mod`'s features in the open world of `game`; the checks, and the pictures in `out`."""
     probe = Probe(game, out, mod)
+    probe.count = 1  # after the title's picture
     try:
         probe.stage()
         probe.shot('scene')
@@ -585,8 +790,12 @@ def run(game, out, mod):
                 check(probe)
             except Exception as error:  # one check's trouble is not the next one's
                 probe.note(getattr(check, '__name__', 'check'), False, f'{type(error).__name__}: {error}')
+            probe.say('release')
             probe.close_screens()
             probe.command('gamemode creative')
+        # Every mod is in the Options' list of mods, with its settings.
+        probe.options('mods')
+        probe.note('the mod is listed in Options > Mods (picture)', None, 'picture taken for a person to look at')
         probe.home()
     except Exception as error:
         probe.note('the scene', False, f'{type(error).__name__}: {error}')

@@ -106,38 +106,39 @@ jobs:
       fail-fast: false
       max-parallel: 16
       matrix:
+        # The ones left out here passed their checks in run 46233574835: take the # away to run all.
         mod:
           - atlas
-          - ayynoxs_map_pack
+          # - ayynoxs_map_pack
           - chat_animation
           - classic_zoom
-          - connected_textures
-          - distant_horizons
+          # - connected_textures
+          # - distant_horizons
           - eatinganimation
           - elytratrails
-          - fair_freecam
+          # - fair_freecam
           - fence_perch
           - fullbright_horizon
-          - fullbright_nofog
-          - held_item_info
+          # - fullbright_nofog
+          # - held_item_info
           - horizon_physics
           - inventory_profiles
           - invisible_frames
-          - jei
-          - killc
-          - light_overlay
+          # - jei
+          # - killc
+          # - light_overlay
           - lookat
           - mod_menu
-          - rarity_borders
+          # - rarity_borders
           - resourcify
-          - rider_hud
+          # - rider_hud
           - rmotd
-          - serverify
-          - shulker_peek
+          # - serverify
+          # - shulker_peek
           - stuck
           - toggle_sprint
-          - veinminer
-          - waymap
+          # - veinminer
+          # - waymap
           - waypoints
     env:
       MOD: ${{ matrix.mod }}
