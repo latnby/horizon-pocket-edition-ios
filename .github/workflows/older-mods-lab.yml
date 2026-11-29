@@ -31,8 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mod: [classic_zoom, jei, veinminer]
-        incremental: ["0", "1"]
+        mod: [classic_zoom, veinminer]
+        incremental: ["1"]
     env:
       CARGO_INCREMENTAL: ${{ matrix.incremental }}
       MOD: ${{ matrix.mod }}
@@ -77,9 +77,17 @@ jobs:
           du -sm target | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
           python3 tools/ci/mod_builder.py snapshot . "$RUNNER_TEMP/manifest.json"
+          # Nothing changed but every file's time: what Cargo compiles again here, and why, is
+          # the price of giving the files their fixed time after the build instead of before it.
           began=$SECONDS
-          cargo build --release $GAME 2>&1 | tail -n 2
+          cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/unchanged.log" | tail -n 2
           echo "nothing_changed=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          echo "--- why, with nothing changed:"
+          grep -E '^ +Dirty ' "$RUNNER_TEMP/unchanged.log" | cut -c1-300 | head -n 30 || true
+          # And once more, with the times as they now are: this must compile nothing.
+          began=$SECONDS
+          cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/again.log" | tail -n 2
+          echo "again=$((SECONDS - began)) compiled_again=$(grep -cE '^ +Compiling ' "$RUNNER_TEMP/again.log" || true)" | tee -a "$RUNNER_TEMP/times.txt"
       - name: The same game with the mod beside wrench
         run: |
           set -euo pipefail
@@ -93,6 +101,14 @@ jobs:
           cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/with-mod.log" | tail -n 3
           echo "with_mod=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
           echo "compiled: $(grep -E '^ +Compiling ' "$RUNNER_TEMP/with-mod.log" | awk '{print $2}' | tr '\n' ' ')" | tee -a "$RUNNER_TEMP/times.txt"
+          echo "--- why, with the mod:"
+          grep -E '^ +Dirty ' "$RUNNER_TEMP/with-mod.log" | cut -c1-400 | head -n 30 || true
+          # The mod's own cost once those are fresh: the same source built a second time is free,
+          # then the game's crate alone, touched.
+          touch crates/horizon-client/src/game.rs
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 1
+          echo "game_crate_alone=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
       - name: What it cost
         if: ${{ always() }}
