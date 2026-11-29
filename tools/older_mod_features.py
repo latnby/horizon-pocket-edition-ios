@@ -366,6 +366,29 @@ def veinminer(p):
     p.command(f'fill {x - 1} {y} {z + 1} {x + 2} {y + 3} {z + 3} minecraft:air')
 
 
+def bridging(p):
+    """Bridging Mod (a catalog mod): a right click in the air, looking into a gap past the edge
+    the player stands on, lays the held block in the gap. The gap is deeper than a hand reaches,
+    so the plain game has nothing to lay a block against."""
+    x, y, z = p.at
+    p.command('gamemode survival')
+    p.command('clear @s')
+    p.command(f'fill {x - 1} {y - 8} {z + 1} {x + 1} {y - 1} {z + 3} minecraft:air')
+    p.command('give @s minecraft:cobblestone 16')
+    p.say('hotbar 1')
+    p.home(0, 50)
+    before = p.shot('the-gap')
+    p.say('mouse right click')
+    time.sleep(1.0)
+    p.shot('after-the-click')
+    cells = {f'{dx},{dz}': p.block(x + dx, y - 1, z + dz) for dx in (-1, 0, 1) for dz in (1, 2)}
+    laid = [where for where, block in cells.items() if block and not block.endswith('air')]
+    p.note('a right click in the air lays a block in the gap', bool(laid), f'the cells of the gap after it: {cells}')
+    p.command(f'fill {x - 1} {y - 1} {z + 1} {x + 1} {y - 1} {z + 3} minecraft:stone')
+    p.command('clear @s')
+    p.command('gamemode creative')
+
+
 def stuck(p):
     """/escape and /stuck are the same way out; the mod makes a player wait between two uses
     (30 seconds as it comes), so each is tried with that wait behind it."""
@@ -780,6 +803,13 @@ FEATURES = {
     'rider_hud': [riding],
     'horizon_physics': [physics],
     'chat_animation': [chat_pictures],
+    # Catalog mods (the newer format), compiled in as the app has them (catalog-mods-play.yml).
+    'veinsweep': [veinminer],
+    'bridgingmod': [bridging],
+    'durability': [lambda p: inventory_pictures(p, 'durability shown', ['minecraft:diamond_sword', 'minecraft:iron_pickaxe{Damage:100}', 'minecraft:iron_pickaxe[damage=100]'])],
+    'appleskin_hzn': [lambda p: (p.command('effect give @s minecraft:hunger 12 255 true'), time.sleep(8),
+                                 inventory_pictures(p, 'what food gives, on the hunger bar', ['minecraft:cooked_beef 8']))],
+    'itemtooltip': [lambda p: inventory_pictures(p, 'item tooltips', ['minecraft:diamond_sword', 'minecraft:shulker_box'])],
 }
 
 

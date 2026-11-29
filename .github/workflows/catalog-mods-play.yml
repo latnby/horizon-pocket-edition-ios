@@ -1,0 +1,149 @@
+name: catalog-mods-play
+# A catalog mod (the newer format) compiled into the game the way the iOS app has it, and played:
+# does it do what it is for? The desktop game takes built-in mods on the same call the iOS program
+# makes (tools/catalog_mod_desktop.py), so the mod's code and its loading are the app's, on a
+# machine where a test can play. What a touch screen does with a mod's key is not seen here.
+# Linux, a virtual screen and a software GPU, as older-mods-smoke.yml. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/catalog-mods-play.yml
+      - tools/catalog_mod_desktop.py
+permissions:
+  contents: read
+  actions: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_FAST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: older-mods-smoke
+          save-if: false
+      - uses: actions/cache@v4
+        with:
+          path: minecraft
+          key: world-upgrade-minecraft-${{ hashFiles('research-lock.json') }}
+      - name: Download the pinned official game files
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/minecraft" > server-jar.txt <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import ios_prepare
+          import lab
+          print(ios_prepare.download_game(lab.pinned_version(), Path(sys.argv[1]).resolve()))
+          PY
+          tail -n 1 server-jar.txt
+      - name: Prepare the game files
+        run: |
+          set -euo pipefail
+          server=$(tail -n 1 server-jar.txt)
+          export HORIZON_HOME="$RUNNER_TEMP/prepare/home" HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/prepare/launcher"
+          export XDG_DATA_HOME="$RUNNER_TEMP/prepare/data" XDG_CONFIG_HOME="$RUNNER_TEMP/prepare/config"
+          cargo run --release -p horizon-prepare -- --root "$PWD" --prepare --complete \
+            --minecraft-dir "$GITHUB_WORKSPACE/minecraft" --server-jar "$server" --java-home "$JAVA_HOME" \
+            --output "$RUNNER_TEMP/resources"
+          tar -C "$RUNNER_TEMP" -cf - resources | zstd -3 -T0 -o "$RUNNER_TEMP/resources.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-play-resources
+          path: ${{ runner.temp }}/resources.tar.zst
+          retention-days: 3
+          compression-level: 0
+
+  play:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mod:
+          - veinsweep
+          - bridgingmod
+          - durability
+          - appleskin_hzn
+          - itemtooltip
+    env:
+      MOD: ${{ matrix.mod }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against, a virtual screen and a software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: older-mods-smoke
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog-play-resources
+          path: ${{ runner.temp }}/got
+      - name: Compile ${{ matrix.mod }} into the game, as the app's build does
+        run: |
+          set -euo pipefail
+          zstd -dc "$RUNNER_TEMP/got/resources.tar.zst" | tar -C "$RUNNER_TEMP" -xf -
+          # The catalog as the app's builds read it; the repository's copy when it can't be had.
+          curl -fsSL --retry 3 https://horizon-rust.github.io/horizon-mods/index.json -o "$RUNNER_TEMP/index.json" \
+            || cp packaging/ios/registry/index.json "$RUNNER_TEMP/index.json"
+          version=$(python3 - "$RUNNER_TEMP/index.json" "$MOD" <<'PY'
+          import json
+          import sys
+          projects = json.load(open(sys.argv[1], encoding='utf-8'))['projects']
+          projects = projects.values() if isinstance(projects, dict) else projects
+          print(next(p for p in projects if p['id'] == sys.argv[2])['versions'][0]['version'])
+          PY
+          )
+          echo "$MOD $version"
+          python3 tools/ci/mod_builder.py again 4 'ios_native_sdk: ' \
+            python3 tools/ios_native_sdk.py add "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/catalog" "$MOD@$version"
+          python3 tools/catalog_mod_desktop.py
+          cargo build --profile fast -p horizon-game --bin horizon-client 2>&1 | tail -n 40
+          # The mod's package beside the program, where the engine reads its manifest and content.
+          cp -r "$RUNNER_TEMP/catalog/horizon-native-mods" target/fast/
+          ls target/fast/horizon-native-mods
+      - name: Play the game with ${{ matrix.mod }}
+        run: |
+          set -o pipefail
+          python3 -m pip install --quiet --user pillow
+          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" --pictures "$RUNNER_TEMP/pictures" \
+            --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-$MOD.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: catalog-play-${{ matrix.mod }}
+          path: |
+            ${{ runner.temp }}/smoke-*.txt
+            ${{ runner.temp }}/pictures/
+          retention-days: 7
+          if-no-files-found: ignore
