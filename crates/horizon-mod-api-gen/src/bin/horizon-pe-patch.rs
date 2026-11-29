@@ -43,20 +43,14 @@ struct Mod {
 /// A support module's methods added to a game type (`impl Game<'_> { fn … }`), which a crate of
 /// its own may not add: they become an extension trait of the module, implemented for the type,
 /// and the mod's helpers import it. Returns the module's text and the traits' names.
-fn extension_traits(mod_id: &str, module: &str, text: &str) -> Result<(String, Vec<String>), String> {
+fn extension_traits(
+    mod_id: &str,
+    module: &str,
+    text: &str,
+    own: &std::collections::BTreeSet<String>,
+) -> Result<(String, Vec<String>), String> {
     use quote::{ToTokens, format_ident, quote};
     let file = syn::parse_file(text).map_err(|e| format!("{mod_id}: {module}: {e}"))?;
-    let own: std::collections::BTreeSet<String> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Struct(s) => Some(s.ident.to_string()),
-            syn::Item::Enum(e) => Some(e.ident.to_string()),
-            syn::Item::Union(u) => Some(u.ident.to_string()),
-            syn::Item::Type(t) => Some(t.ident.to_string()),
-            _ => None,
-        })
-        .collect();
     let mut traits = Vec::new();
     let mut items = Vec::new();
     for item in file.items {
@@ -79,7 +73,12 @@ fn extension_traits(mod_id: &str, module: &str, text: &str) -> Result<(String, V
                 block.self_ty.to_token_stream()
             ));
         }
-        let trait_name = format_ident!("__PeExt_{}_{}", mod_id.replace('-', "_"), traits.len());
+        let trait_name = format_ident!(
+            "__PeExt_{}_{}_{}",
+            mod_id.replace('-', "_"),
+            module,
+            traits.len()
+        );
         let mut declared = Vec::new();
         let mut defined = Vec::new();
         for member in &block.items {
@@ -108,14 +107,82 @@ fn extension_traits(mod_id: &str, module: &str, text: &str) -> Result<(String, V
     Ok((quote!(#(#inner)* #(#items)*).to_string(), traits))
 }
 
+/// The types the mods' own modules define, anywhere in them: an `impl` of one of these is the
+/// mod's own, which a crate of its own may write.
+fn own_types(texts: &[String]) -> std::collections::BTreeSet<String> {
+    struct Types(std::collections::BTreeSet<String>);
+    impl<'ast> syn::visit::Visit<'ast> for Types {
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            self.0.insert(item.ident.to_string());
+        }
+        fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+            self.0.insert(item.ident.to_string());
+        }
+        fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+            self.0.insert(item.ident.to_string());
+        }
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            self.0.insert(item.ident.to_string());
+        }
+        fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+            // A type a macro declares (`struct $name`, `pub struct Settings { … }`): its name.
+            fn flat(stream: proc_macro2::TokenStream, out: &mut Vec<String>) {
+                for token in stream {
+                    match token {
+                        proc_macro2::TokenTree::Group(group) => flat(group.stream(), out),
+                        other => out.push(other.to_string()),
+                    }
+                }
+            }
+            let mut tokens = Vec::new();
+            flat(item.mac.tokens.clone(), &mut tokens);
+            for pair in tokens.windows(2) {
+                if matches!(pair[0].as_str(), "struct" | "enum" | "union" | "type")
+                    && pair[1].chars().all(|c| c.is_alphanumeric() || c == '_')
+                {
+                    self.0.insert(pair[1].clone());
+                }
+            }
+        }
+    }
+    let mut types = Types(Default::default());
+    for text in texts {
+        if let Ok(file) = syn::parse_file(text) {
+            syn::visit::Visit::visit_file(&mut types, &file);
+        }
+    }
+    types.0
+}
+
+/// `text` with `use` of `traits` after its inner attributes.
+fn with_imports(text: &str, traits: &[String]) -> Result<String, String> {
+    use quote::{ToTokens, quote};
+    if traits.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let file = syn::parse_file(text).map_err(|e| e.to_string())?;
+    let inner: Vec<_> = file.attrs.iter().map(|a| a.to_token_stream()).collect();
+    let uses = traits
+        .iter()
+        .map(|t| t.parse::<proc_macro2::TokenStream>().map(|p| quote!(#[allow(unused_imports)] use #p as _;)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let items = &file.items;
+    Ok(quote!(#(#inner)* #(#uses)* #(#items)*).to_string())
+}
+
 /// The module path, from the game crate's root, of the module the game file `file` holds.
+/// Its crate's: the game crate's game module, horizon_client_lib's (the rest of
+/// crates/horizon-client/src, rooted at client_lib.rs) or a lower crate's (crates/<name>/src).
 fn module_of(file: &str) -> Result<String, String> {
     let rest = file
-        .strip_prefix("crates/horizon-client/src/")
+        .strip_prefix("crates/")
+        .and_then(|rest| rest.split_once("/src/"))
+        .map(|(_, rest)| rest)
         .and_then(|rest| rest.strip_suffix(".rs"))
-        .ok_or_else(|| format!("{file} is not a file of the game crate"))?;
+        .ok_or_else(|| format!("{file} is not a source file of a crate"))?;
     let rest = rest.strip_suffix("/mod").unwrap_or(rest);
-    if rest == "lib" {
+    if matches!(rest, "lib" | "client_lib" | "main") {
         return Ok(String::new());
     }
     Ok(rest.replace('/', "::"))
@@ -281,6 +348,14 @@ fn strings(value: &toml::Value, out: &mut Vec<String>) {
 
 fn extras(mods: &[Mod], traits: &mut BTreeMap<String, Vec<String>>) -> Result<patch::Extras, String> {
     let mut extras = patch::Extras::default();
+    let mut texts = Vec::new();
+    for m in mods {
+        for row in &m.modules {
+            let path = m.dir.join(text(row, "source", &m.id)?);
+            texts.push(fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    let own = own_types(&texts);
     let normalize = |s: &str| s.replace('-', "_").to_ascii_lowercase();
     for m in mods {
         let of = &m.id;
@@ -299,25 +374,33 @@ fn extras(mods: &[Mod], traits: &mut BTreeMap<String, Vec<String>>) -> Result<pa
                 }
             }
         }
+        let mut modules = Vec::new();
         for row in &m.modules {
             let path = m.dir.join(text(row, "source", of)?);
             let file = text(row, "file", of)?.to_owned();
             let name = text(row, "name", of)?.to_owned();
             let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let (source, added) = extension_traits(of, &name, &source)?;
+            let (source, added) = extension_traits(of, &name, &source, &own)?;
             let module = module_of(&file)?;
             let prefix = if module.is_empty() { String::new() } else { format!("{module}::") };
             traits
                 .entry(m.id.clone())
                 .or_default()
                 .extend(added.iter().map(|t| format!("crate::{prefix}{name}::{t}")));
-            extras.modules.push(patch::SupportModule {
+            modules.push(patch::SupportModule {
                 id: format!("{of}:{}", text(row, "id", of)?),
                 file,
                 name,
                 text: source,
                 public: row.get("visibility").and_then(toml::Value::as_str) == Some("pub"),
             });
+        }
+        // Each of the mod's modules may call the methods another of them adds.
+        let own_traits = traits.get(&m.id).cloned().unwrap_or_default();
+        for mut module in modules {
+            module.text = with_imports(&module.text, &own_traits)
+                .map_err(|e| format!("{of}: {}: {e}", module.name))?;
+            extras.modules.push(module);
         }
         for row in &m.bridges {
             let id = text(row, "id", of)?;

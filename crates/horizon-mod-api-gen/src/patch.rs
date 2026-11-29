@@ -300,6 +300,20 @@ impl Source {
 
     /// Module `path`'s items: its file's, or an inline module's inside its parent's.
     pub(crate) fn module(&mut self, path: &str) -> Result<&Module, String> {
+        // Horizon PE: the game crate holds its game module and a glob of horizon_client_lib
+        // (`pub use horizon_client_lib::*`): a module of the game crate's that is not its game
+        // module is horizon_client_lib's.
+        if !self.parsed.contains_key(path) && !self.files.contains_key(path) {
+            if let Some(rest) = path.strip_prefix("horizon_client::") {
+                if rest != "game" && !rest.starts_with("game::") {
+                    let lower = format!("horizon_client_lib::{rest}");
+                    if let Ok(module) = self.module(&lower) {
+                        let items = module.items.clone();
+                        self.parsed.insert(path.to_owned(), Module { items });
+                    }
+                }
+            }
+        }
         if !self.parsed.contains_key(path) {
             let items = if let Some(files) = self.files.get(path).cloned() {
                 let mut items = Vec::new();
@@ -1034,7 +1048,10 @@ pub fn generate(
     for module in &extras.modules {
         match support_module(&source, module) {
             Ok((path, tokens)) => {
-                let mut node = trees.entry("horizon_client".to_owned()).or_default();
+                // Horizon PE: in the mirror of the crate the module's file is in (a lower
+                // crate's support module is compiled with that crate's copies, which call it).
+                let krate = path.split("::").next().unwrap_or("horizon_client").to_owned();
+                let mut node = trees.entry(krate).or_default();
                 for segment in path.split("::").skip(1) {
                     node = node.children.entry(segment.to_owned()).or_default();
                 }

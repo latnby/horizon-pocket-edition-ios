@@ -21,12 +21,26 @@ restore() {
   for file in Cargo.toml Cargo.lock crates/horizon-game/Cargo.toml crates/horizon-game/src/lib.rs; do
     cp -p "$RUNNER_TEMP/clean/$file" "$base/$file"
   done
-  rm -rf "$base/native-patches" "$base/crates/horizon-game/src/pe_patches.rs"
+  rm -rf "$base/native-patches" "$base/crates/horizon-game/src/pe_patches.rs" "$base/native-data"
 }
 restore
 
 mkdir -p "$work/asked"
 cp -R "$RUNNER_TEMP/all/$mod" "$work/asked/"
+# The files a mod's code embeds (`native_data!("id", "file")`), where the macro reads them: the
+# source's native-data/<id>/, as the older route lays them out.
+python3 - "$work/asked/$mod" "$base/native-data" <<'PY'
+import pathlib, re, shutil, sys
+bundle, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+for code in bundle.rglob('*.rs'):
+    for owner, name in re.findall(r'native_data!\(\s*"([^"]+)"\s*,\s*"([^"]+)"', code.read_text(encoding='utf-8', errors='replace')):
+        found = [p for p in bundle.rglob(pathlib.Path(name).name) if p.is_file() and p.as_posix().endswith(name)]
+        if not found:
+            sys.exit(f'{bundle.name}: {name}, which its code embeds, is not in the bundle')
+        target = out / owner / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(found[0], target)
+PY
 if ! "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/prepared/source" "$base" "$work/patch" \
      --hooks "$RUNNER_TEMP/prepared/native-hooks.json" "$work/asked/$mod" > "$work/patch.log" 2>&1; then
   said "REFUSED by the patch generator: $(tail -n 3 "$work/patch.log" | tr '\n' ' ' | cut -c1-600)"

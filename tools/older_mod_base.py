@@ -36,6 +36,9 @@ from pathlib import Path
 FORBID = '#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
 DECLARED = re.compile(r'^(\s*)(#\[path\s*=\s*"([^"]+)"\]\s*\n?\s*)?((?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;)', re.M)
 LOCAL = re.compile(r'\bpub\((?:super|crate|in [^)]*|self)\)\s+static\b')
+RESTRICTED = re.compile(r'\bpub\((?:super|crate|self|in [^)]*)\)')
+MACRO = re.compile(r'macro_rules!\s*(\w+)')
+USE = re.compile(r'\bpub\((?:super|crate|self|in [^)]*)\)\s+use\b[^;]*;', re.S)
 
 
 def fail(why):
@@ -121,6 +124,89 @@ def widen_thread_locals(base):
     return widened
 
 
+def widen_restricted(base):
+    """What the game declares `pub(super)`, `pub(crate)` or `pub(in …)`, `pub`: a crate of its
+    own copies a function into a mirror of its module and names what that module names, which the
+    staging pass makes reachable only for the items it lists. Visibility only: what is compiled is
+    the same. A restricted `use` of a `macro_rules!` macro keeps its visibility, since a macro
+    that is not exported can't be made public by a `use`."""
+    src = base / 'crates/horizon-client/src'
+    files = [f for f in src.rglob('*.rs')]
+    macros = set()
+    for file in files:
+        macros.update(MACRO.findall(file.read_text(encoding='utf-8')))
+    widened = 0
+    for file in files:
+        text = file.read_text(encoding='utf-8')
+        if 'pub(' not in text:
+            continue
+        kept = []
+
+        def keep_macro_uses(m):
+            names = set(re.findall(r'\b(\w+)\b', m.group(0)))
+            if names & macros:
+                kept.append(m.group(0))
+                return f'\0KEPT{len(kept) - 1}\0'
+            return m.group(0)
+
+        guarded = USE.sub(keep_macro_uses, text)
+        count = len(RESTRICTED.findall(guarded))
+        new = RESTRICTED.sub('pub', guarded)
+        for i, original in enumerate(kept):
+            new = new.replace(f'\0KEPT{i}\0', original)
+        if new != text:
+            file.write_text(new, encoding='utf-8')
+            widened += count
+    return widened
+
+
+def lower_files(base, krate):
+    """The source files of the lower crate `krate` (its library's name), and its root."""
+    if krate == 'horizon_client_lib':
+        src = base / 'crates/horizon-client/src'
+        return [f for f in src.rglob('*.rs') if not f.relative_to(src).as_posix().startswith(('game/', 'game.rs', 'lib.rs'))]
+    src = base / 'crates' / krate.replace('_', '-') / 'src'
+    if not src.is_dir():
+        fail(f'no crate folder for {krate}')
+    return list(src.rglob('*.rs'))
+
+
+def mark_lower_targets(base, targets):
+    """A lower crate's function the mods patch, marked `#[horizon_mod_api_macros::replaceable]`:
+    the staging pass gives a lower crate's functions a slot only when they carry it. Each target
+    must be found once, in a file whose text names its type."""
+    marked = []
+    for target in targets:
+        krate, _, rest = target.partition('::')
+        if krate == 'horizon_client':
+            continue
+        name = rest.rsplit('::', 1)[-1]
+        owner = None
+        typed = re.search(r'(?:<\s*)?([A-Z]\w*)(?:<[^>]*>)?(?:\s+as\s+[\w:]+(?:<[^>]*>)?\s*>)?::' + re.escape(name) + '$', rest)
+        if typed:
+            owner = typed.group(1)
+        found = []
+        for file in lower_files(base, krate):
+            text = file.read_text(encoding='utf-8')
+            if owner and not re.search(r'\bimpl\b[^{;]*\b' + owner + r'\b', text):
+                continue
+            for m in re.finditer(r'^([ \t]*)((?:pub(?:\([^)]*\))?\s+)?fn\s+' + re.escape(name) + r'\b)', text, re.M):
+                found.append((file, m))
+        if len(found) != 1:
+            # Left without a slot: a mod that patches it is refused by name when it is built.
+            print(f'older_mod_base: {target}: {len(found)} definitions found in {krate}; not marked')
+            continue
+        file, m = found[0]
+        text = file.read_text(encoding='utf-8')
+        before = text[:m.start()]
+        if before.rstrip().endswith('#[horizon_mod_api_macros::replaceable]'):
+            continue
+        text = before + f'{m.group(1)}#[horizon_mod_api_macros::replaceable]\n' + text[m.start():]
+        file.write_text(text, encoding='utf-8')
+        marked.append(target)
+    return marked
+
+
 def main():
     if len(sys.argv) != 6:
         fail(__doc__)
@@ -142,6 +228,7 @@ def main():
     run([sys.executable, str(checkout / 'packaging/ios/native_stage_cfg.py'), str(base), str(bundles)])
     print(mark_test_modules(base), 'test-only module declarations marked')
     print(widen_thread_locals(base), 'thread-local statics made pub')
+    print(widen_restricted(base), 'restricted visibilities made pub')
     lib = base / 'crates/horizon-client/src/lib.rs'
     lines = lib.read_text(encoding='utf-8').split('\n')
     if lines.count(FORBID) != 1:
@@ -153,11 +240,14 @@ def main():
     if not hooks.is_file():
         fail('horizon-materialize wrote no native-hooks.json')
     shutil.move(str(hooks), out / 'native-hooks.json')
-    shutil.copytree(base, out / 'source', symlinks=False)
     slots = run([sys.executable, str(checkout / 'tools/older_mod_slots.py'), str(out / 'native-hooks.json'), str(bundles)])
-    (out / 'slots.txt').write_text(''.join(l + '\n' for l in slots.splitlines() if not l.startswith(('older_mod_slots', '  '))),
-                                   encoding='utf-8')
-    print(slots.splitlines()[-1] if slots.splitlines() else 'no slots')
+    targets = [l for l in slots.splitlines() if not l.startswith(('older_mod_slots', '  ')) and l.strip()]
+    (out / 'slots.txt').write_text(''.join(t + '\n' for t in targets), encoding='utf-8')
+    print(f'{len(targets)} functions the mods patch')
+    lower = mark_lower_targets(base, targets)
+    print(len(lower), 'functions of lower crates marked replaceable:', ', '.join(lower)[:600])
+    # The source the copies are taken from: the base as the staging pass will read it.
+    shutil.copytree(base, out / 'source', symlinks=False)
     staged = run([str(tools / 'horizon-stage'), str(base), str(base / 'points.json'), str(base / 'internals.json'), commit],
                  cwd=base, env={**__import__('os').environ, 'HORIZON_PE_SLOTS': str(out / 'slots.txt')})
     for line in staged.splitlines():

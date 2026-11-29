@@ -25,6 +25,7 @@ import tomllib
 from pathlib import Path
 
 IDENT = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*::')
+USED = re.compile(r'\buse\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:as\b|;)')
 EXTERN = re.compile(r'\bextern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)')
 DESKTOP_START = 'let startup = horizon_client::entry::prepare();'
 IOS_START = 'let (entries, slots, native) = crate::built_mods::built();'
@@ -94,7 +95,7 @@ def main():
         if not lib.is_file():
             fail(f'{lib} is missing')
         text = lib.read_text(encoding='utf-8')
-        used = set(IDENT.findall(text)) | set(EXTERN.findall(text))
+        used = set(IDENT.findall(text)) | set(EXTERN.findall(text)) | set(USED.findall(text))
         deps = []
         for crate in sorted(used):
             if crate in names or crate in ('crate', 'self', 'super', 'std', 'core', 'alloc'):
