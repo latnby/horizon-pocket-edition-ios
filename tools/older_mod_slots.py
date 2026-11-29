@@ -7,8 +7,9 @@ FUNCTIONS_JSON is the function index a staging pass wrote (every function of the
 path). BUNDLES holds one folder a mod, each with a horizon-mixin.toml (tools/ios_native_mods.py
 fetch). A mod made before the game was split into crates names a function by the module it was in
 then, so a target is matched by its end: the type and the function's name, or the name alone for a
-free function. Every function of the old hooks (`native_*` in a module with `native` in its name)
-is listed too: a mod made later may patch any of them.
+free function. A row that names an old hook instead (`hook = "frame"`) lists that hook's function
+(`native_frame` in a module with `native` in its name). Nothing else is listed: a slot costs every
+call of its function a check, so a function no mod patches gets none.
 """
 import json
 import re
@@ -34,12 +35,15 @@ def main():
     functions = sorted(json.loads(index.read_text(encoding='utf-8'))['functions'])
     ends = {}
     named = {}
+    hooks = set()
     for manifest in sorted(bundles.glob('*/horizon-mixin.toml')):
         rows = tomllib.loads(manifest.read_text(encoding='utf-8')).get('injection', [])
         for row in rows:
             if 'target' not in row:
-                # A row by a hook's name: one of the old hooks, all of which are listed.
+                # A row by a hook's name: the old hook of that name, `native_<name>`.
                 named.setdefault(str({k: v for k, v in row.items() if k not in ('bindings', 'helper')}), manifest.parent.name)
+                if 'hook' in row:
+                    hooks.add('native_' + str(row['hook']))
                 continue
             parts = plain(row['target']).split('::')
             # `Type::function`, or a free function's name with its module.
@@ -49,7 +53,8 @@ def main():
     for function in functions:
         parts = plain(function).split('::')
         end = '::'.join(parts[-2:])
-        hook = parts[-1].startswith('native_') and any('native' in part for part in parts[:-1])
+        # Only the hooks a mod uses: a slot costs every call of its function a check.
+        hook = parts[-1] in hooks and any('native' in part for part in parts[:-1])
         if end in ends:
             matched.add(end)
         if hook or end in ends:

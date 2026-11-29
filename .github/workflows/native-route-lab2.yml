@@ -155,7 +155,7 @@ jobs:
         run: |
           set -o pipefail
           p="$RUNNER_TEMP/programs"
-          python3 tools/game_speed.py --xvfb --offscreen --rounds 6 --resources "$RUNNER_TEMP/resources" \
+          python3 tools/game_speed.py --xvfb --offscreen --rounds 10 --resources "$RUNNER_TEMP/resources" \
             plain="$p/plain" plain_again="$p/plain" limited="$p/limited" | tee "$RUNNER_TEMP/speed.txt"
           {
             echo "### Machine ${{ matrix.machine }}"
