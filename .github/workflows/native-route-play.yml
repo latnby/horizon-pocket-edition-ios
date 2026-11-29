@@ -181,9 +181,13 @@ jobs:
           cp -a "$base" "$RUNNER_TEMP/base-source"
           python3 tools/older_mod_slots.py "$base/native-hooks.json" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/slots.txt"
           echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/slots.txt" >> "$GITHUB_ENV"
-          ( cd "$base" && HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
-              "$TOOLS/horizon-stage" "$base" "$base/points.json" "$base/internals.json" "$commit" ) 2>&1 \
-            | grep -E 'gave|staged [0-9]|exposed' | cut -c1-240
+          if ! ( cd "$base" && HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
+                   "$TOOLS/horizon-stage" "$base" "$base/points.json" "$base/internals.json" "$commit" ) \
+               > "$RUNNER_TEMP/stage.txt" 2>&1; then
+            tail -n 60 "$RUNNER_TEMP/stage.txt" | cut -c1-400
+            exit 1
+          fi
+          grep -E 'gave|staged [0-9]|exposed' "$RUNNER_TEMP/stage.txt" | cut -c1-240 || true
       - name: Build it (what is kept for a release)
         run: |
           set -euo pipefail
@@ -232,6 +236,7 @@ jobs:
             ${{ runner.temp }}/pictures/
             ${{ runner.temp }}/slots.txt
             ${{ runner.temp }}/adapt.txt
+            ${{ runner.temp }}/stage.txt
             ${{ runner.temp }}/mod-build.log
             ${{ runner.temp }}/patch/plan.json
           retention-days: 7
