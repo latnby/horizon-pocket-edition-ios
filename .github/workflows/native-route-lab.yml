@@ -94,6 +94,18 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/staged"
+          # The slots' own code is unsafe, which Starling's game crate forbids off Android: the
+          # attribute goes from this copy, as native_stage.sh takes it out for the older mods.
+          python3 - <<'PY'
+          import pathlib, sys
+          lib = pathlib.Path("crates/horizon-client/src/lib.rs")
+          attr = '#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
+          lines = lib.read_text(encoding="utf-8").split(chr(10))
+          if lines.count(attr) != 1:
+              sys.exit(f"{lib} no longer has: {attr}")
+          lines.remove(attr)
+          lib.write_text(chr(10).join(lines), encoding="utf-8")
+          PY
           began=$SECONDS
           HORIZON_GAME_BUILD_ID=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD) \
             cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/slotted" 2>&1 | tail -n 30
