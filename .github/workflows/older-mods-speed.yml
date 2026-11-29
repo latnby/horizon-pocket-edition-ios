@@ -1,0 +1,109 @@
+name: older-mods-speed
+# A measurement: does the game run slower when its own crates are compiled with the compiler's
+# incremental state? The mod builder may only build that way if it does not.
+#
+# The desktop game is built twice with the release profile as ios.yml sets it, once as every
+# release is built (no incremental state) and once with it, and then once more with it after a
+# source file changed (what a build with a mod is: most of the crate taken from the state). The
+# programs play the same thing in turn on this machine (tools/game_speed.py); the plain one is
+# timed under two names, so what the machine's own unrest is worth is seen beside the difference.
+# Linux, a virtual screen and a software GPU. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/older-mods-speed.yml
+      - tools/game_speed.py
+permissions:
+  contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against, a virtual screen and a software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+          nproc; grep -m1 'model name' /proc/cpuinfo
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/cache@v4
+        with:
+          path: minecraft
+          key: world-upgrade-minecraft-${{ hashFiles('research-lock.json') }}
+      - name: The game as every release is built
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -euo pipefail
+          began=$SECONDS
+          cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/plain" 2>&1 | tail -n 1
+          echo "::notice::plain: built in $((SECONDS - began)) s"
+      - name: Prepare the game files
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/minecraft" > server-jar.txt <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import ios_prepare
+          import lab
+          print(ios_prepare.download_game(lab.pinned_version(), Path(sys.argv[1]).resolve()))
+          PY
+          server=$(tail -n 1 server-jar.txt)
+          export HORIZON_HOME="$RUNNER_TEMP/prepare/home" HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/prepare/launcher"
+          export XDG_DATA_HOME="$RUNNER_TEMP/prepare/data" XDG_CONFIG_HOME="$RUNNER_TEMP/prepare/config"
+          CARGO_INCREMENTAL=0 cargo run --release --target-dir "$RUNNER_TEMP/plain" -p horizon-prepare -- --root "$PWD" --prepare --complete \
+            --minecraft-dir "$GITHUB_WORKSPACE/minecraft" --server-jar "$server" --java-home "$JAVA_HOME" \
+            --output "$RUNNER_TEMP/resources"
+      - name: The game with the compiler's incremental state, and built again from it
+        env:
+          CARGO_INCREMENTAL: "1"
+        run: |
+          set -euo pipefail
+          began=$SECONDS
+          cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/state" 2>&1 | tail -n 1
+          echo "::notice::with the state: built in $((SECONDS - began)) s"
+          mkdir -p "$RUNNER_TEMP/programs"
+          cp "$RUNNER_TEMP/plain/release/horizon-client" "$RUNNER_TEMP/programs/plain"
+          cp "$RUNNER_TEMP/state/release/horizon-client" "$RUNNER_TEMP/programs/state"
+          # A change in the game's own source, as a mod's is: one more line in a function that runs.
+          printf '\n#[allow(dead_code)]\nfn older_mods_speed_probe() -> u32 {\n    7\n}\n' >> crates/horizon-client/src/game.rs
+          began=$SECONDS
+          cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/state" 2>&1 | tail -n 1
+          echo "::notice::from the state, after a change: built in $((SECONDS - began)) s"
+          cp "$RUNNER_TEMP/state/release/horizon-client" "$RUNNER_TEMP/programs/rebuilt"
+          git checkout -- crates/horizon-client/src/game.rs
+          ls -l "$RUNNER_TEMP/programs"
+      - name: Play each in turn
+        run: |
+          set -o pipefail
+          p="$RUNNER_TEMP/programs"
+          python3 tools/game_speed.py --xvfb --offscreen --rounds 4 --resources "$RUNNER_TEMP/resources" \
+            plain="$p/plain" plain_again="$p/plain" state="$p/state" rebuilt="$p/rebuilt" | tee "$RUNNER_TEMP/speed.txt"
+          {
+            echo "### Machine ${{ matrix.machine }}"
+            echo '```'
+            sed -n '/^medians/,$p' "$RUNNER_TEMP/speed.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
