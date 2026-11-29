@@ -1,0 +1,190 @@
+name: older-mods-smoke
+# Each older-format mod that applies and compiles (native-mods-check), run: the game for the
+# desktop is built with that mod alone and played as tools/older_mod_smoke.py plays it (a new
+# world, moving, the keys mods take, leaving, the saved world opened again). A mod that makes
+# the game panic or hang is found here, before anyone is offered a build with it. Whether the mod
+# does what it is for is not seen here: that is a phone's to show.
+# Linux, a virtual screen and a software GPU, as world-upgrade.yml. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/older-mods-smoke.yml
+      - tools/older_mod_smoke.py
+permissions:
+  contents: read
+  actions: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_FAST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+jobs:
+  # The game files every run plays with, the game as it is (its compiled crates are the mods'
+  # runs' cache), and the play itself without any mod: what fails there is the test's fault.
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against, a virtual screen and a software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: older-mods-smoke
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: minecraft
+          key: world-upgrade-minecraft-${{ hashFiles('research-lock.json') }}
+      - name: Download the pinned official game files
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/minecraft" > server-jar.txt <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import ios_prepare
+          import lab
+          print(ios_prepare.download_game(lab.pinned_version(), Path(sys.argv[1]).resolve()))
+          PY
+          tail -n 1 server-jar.txt
+      - name: Prepare the game files
+        run: |
+          set -euo pipefail
+          server=$(tail -n 1 server-jar.txt)
+          export HORIZON_HOME="$RUNNER_TEMP/prepare/home" HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/prepare/launcher"
+          export XDG_DATA_HOME="$RUNNER_TEMP/prepare/data" XDG_CONFIG_HOME="$RUNNER_TEMP/prepare/config"
+          cargo run --release -p horizon-prepare -- --root "$PWD" --prepare --complete \
+            --minecraft-dir "$GITHUB_WORKSPACE/minecraft" --server-jar "$server" --java-home "$JAVA_HOME" \
+            --output "$RUNNER_TEMP/resources"
+          tar -C "$RUNNER_TEMP" -cf - resources | zstd -3 -T0 -o "$RUNNER_TEMP/resources.tar.zst"
+          ls -la "$RUNNER_TEMP/resources.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: older-smoke-resources
+          path: ${{ runner.temp }}/resources.tar.zst
+          retention-days: 3
+          compression-level: 0
+      - name: Build the game as it is
+        run: cargo build --profile fast -p horizon-game --bin horizon-client
+      - name: Play it without any mod
+        run: |
+          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod none \
+            --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources"
+
+  smoke:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        mod:
+          - atlas
+          - ayynoxs_map_pack
+          - chat_animation
+          - classic_zoom
+          - connected_textures
+          - distant_horizons
+          - eatinganimation
+          - elytratrails
+          - fair_freecam
+          - fence_perch
+          - fullbright_horizon
+          - fullbright_nofog
+          - held_item_info
+          - horizon_physics
+          - inventory_profiles
+          - invisible_frames
+          - jei
+          - killc
+          - light_overlay
+          - lookat
+          - mod_menu
+          - rarity_borders
+          - resourcify
+          - rider_hud
+          - rmotd
+          - serverify
+          - shulker_peek
+          - stuck
+          - toggle_sprint
+          - veinminer
+          - waymap
+          - waypoints
+    env:
+      MOD: ${{ matrix.mod }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against, a virtual screen and a software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: older-mods-smoke
+          save-if: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/starling-native
+          key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: The kept tool, when the cache has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+          tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+          if [ ! -x "$tool" ]; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            test -n "$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            mkdir -p "$HOME/.cache"
+            tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+          fi
+          test -x "$tool"
+      - uses: actions/download-artifact@v4
+        with:
+          name: older-smoke-resources
+          path: ${{ runner.temp }}/got
+      - name: Apply ${{ matrix.mod }} and build the game with it
+        run: |
+          set -euo pipefail
+          zstd -dc "$RUNNER_TEMP/got/resources.tar.zst" | tar -C "$RUNNER_TEMP" -xf -
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" "$MOD"
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" > "$RUNNER_TEMP/stage.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/stage.log"; exit 1; }
+          cargo build --profile fast -p horizon-game --bin horizon-client 2>&1 | tail -n 40
+      - name: Play the game with ${{ matrix.mod }}
+        run: |
+          set -o pipefail
+          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" \
+            --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-$MOD.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: older-smoke-${{ matrix.mod }}
+          path: ${{ runner.temp }}/smoke-*.txt
+          retention-days: 7
+          if-no-files-found: ignore
