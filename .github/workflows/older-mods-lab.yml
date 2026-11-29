@@ -1,0 +1,96 @@
+name: older-mods-lab
+# A measurement, not a check: how long the game's own crate takes to compile again once an
+# older-format mod is applied to it, with the compiler keeping its earlier work (incremental) and
+# without. An older-format mod is source inserted into the game, so every build with one compiles
+# the game's crate again: this says what that costs, and what a kept incremental state saves.
+# Linux, the desktop's library, the release profile as ios.yml sets it. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/older-mods-lab.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  GAME: -p horizon-client --lib --features horizon-client/horizon-extras
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mod: [classic_zoom, jei]
+        incremental: ["0", "1"]
+    env:
+      CARGO_INCREMENTAL: ${{ matrix.incremental }}
+      MOD: ${{ matrix.mod }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust and the headers the client needs
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/starling-native
+          key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: The kept tool, when the cache has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+          tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+          if [ ! -x "$tool" ]; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            test -n "$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            mkdir -p "$HOME/.cache"
+            tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+          fi
+          test -x "$tool"
+      - name: The game as it is
+        run: |
+          set -euo pipefail
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 3
+          echo "whole=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          # The game's own crate alone: touched, so only it and what reads it compile again.
+          touch crates/horizon-client/src/game.rs
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 3
+          echo "touched=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
+      - name: The game with the mod applied
+        run: |
+          set -euo pipefail
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" "$MOD"
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" > "$RUNNER_TEMP/stage.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/stage.log"; exit 1; }
+          git status --short | head -n 20
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 3
+          echo "with_mod=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
+      - name: What it cost
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### $MOD, incremental $CARGO_INCREMENTAL"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/times.txt" 2>/dev/null || echo "no times"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::$MOD incremental=$CARGO_INCREMENTAL: $(tr '\n' ' ' < "$RUNNER_TEMP/times.txt" 2>/dev/null)"
