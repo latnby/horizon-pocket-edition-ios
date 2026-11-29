@@ -159,6 +159,91 @@ def restore(root: Path, manifest: Path) -> dict:
     return result
 
 
+# The crates whose build scripts write code from the game's own source (the mod API's hook names,
+# the engine's points): they read files an older-format mod is inserted into.
+GENERATORS = ("horizon-mod-vocab", "horizon-engine-slots")
+
+
+def tree(folder: Path) -> dict:
+    """Every file under `folder`, by its name, with its bytes' digest."""
+    return {str(path.relative_to(folder)): digest_file(path)
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def watched(output: Path) -> list[str]:
+    """The paths a build script told Cargo to watch, as it named them."""
+    names = []
+    for line in output.read_text(encoding="utf-8", errors="replace").splitlines():
+        for mark in ("cargo:rerun-if-changed=", "cargo::rerun-if-changed="):
+            if line.startswith(mark):
+                names.append(line[len(mark):])
+    return names
+
+
+def settle_one(root: Path, profile: Path, crate: str) -> tuple[bool, str]:
+    """Whether `crate`'s build script, run now on the source as it is, writes what it wrote for
+    the kept game; if so, the files it watches are given the fixed time again, so Cargo does not
+    run it, and compiles neither it nor everything that depends on it for the same code.
+
+    An older-format mod is inserted into files these scripts read, and Cargo runs a script again
+    when a file it watches is newer, then compiles the crate and all that depend on it (half the
+    game), with no look at whether the script wrote anything else. Most mods change no hook's
+    name and add no point, so the script writes the same bytes. That is not assumed: the kept
+    script itself is run, into a folder of its own, and its files are compared with the kept
+    ones. Any doubt (no script, more than one, a failure, one differing byte) leaves the times
+    alone, and Cargo does all it would."""
+    builds = profile / "build"
+    scripts = [p for p in builds.glob(f"{crate}-*/build-script-build") if p.is_file()]
+    ran = [p for p in builds.glob(f"{crate}-*/output") if (p.parent / "out").is_dir()]
+    if len(scripts) != 1 or len(ran) != 1:
+        return False, f"{len(scripts)} kept build script(s) and {len(ran)} kept output(s)"
+    package = root / "crates" / crate
+    kept = ran[0].parent / "out"
+    with tempfile.TemporaryDirectory(prefix="settle-") as fresh:
+        environment = {**os.environ, "CARGO_MANIFEST_DIR": str(package), "OUT_DIR": fresh}
+        done = subprocess.run([str(scripts[0])], cwd=package, env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if done.returncode != 0:
+            return False, f"its build script failed here: {done.stderr.decode(errors='replace')[-300:]}"
+        now, before = tree(Path(fresh)), tree(kept)
+        if now != before:
+            differ = sorted(name for name in set(now) | set(before) if now.get(name) != before.get(name))
+            return False, f"its build script writes other code now ({', '.join(differ[:5])})"
+        if watched_text(done.stdout) != sorted(watched(ran[0])):
+            return False, "its build script watches other files now"
+    pinned = 0
+    for name in watched(ran[0]):
+        path = (package / name)
+        if not path.exists():
+            return False, f"{name}, which it watches, is gone"
+        for found in ([path] + sorted(path.rglob("*")) if path.is_dir() else [path]):
+            stamp(found)
+            pinned += 1
+    return True, f"it writes the same code: {pinned} watched files and folders keep the fixed time"
+
+
+def watched_text(printed: bytes) -> list[str]:
+    names = []
+    for line in printed.decode("utf-8", errors="replace").splitlines():
+        for mark in ("cargo:rerun-if-changed=", "cargo::rerun-if-changed="):
+            if line.startswith(mark):
+                names.append(line[len(mark):])
+    return sorted(names)
+
+
+def settle(root: Path, profile: Path) -> int:
+    """`settle_one` for each generator; how many were settled. The game's own crate is compiled
+    in any case (its files changed): a file of its own is touched so that it is."""
+    settled = 0
+    for crate in GENERATORS:
+        ok, why = settle_one(root, profile, crate)
+        print(f"mod_builder: {crate}: {'settled' if ok else 'left to Cargo'}: {why}")
+        settled += ok
+    if settled:
+        (root / "crates" / "horizon-client" / "src" / "game.rs").touch()
+    return settled
+
+
 def lock_packages(text: str) -> dict:
     """Cargo.lock as {(name, version, source): (checksum, the packages it depends on)}, each
     dependency resolved to its package: Cargo writes `name`, `name version` or
@@ -877,6 +962,8 @@ def main() -> None:
                 print(f"  {label}: {name}")
     elif len(args) == 3 and args[0] == "lock":
         lock(Path(args[1]), Path(args[2]))
+    elif len(args) == 3 and args[0] == "settle":
+        settle(Path(args[1]).resolve(), Path(args[2]).resolve())
     elif len(args) >= 7 and args[0] == "take" and args[3] == "--workflow":
         rest = args[5:]
         if len(rest) % 2 or any(flag != "--event" for flag in rest[::2]):

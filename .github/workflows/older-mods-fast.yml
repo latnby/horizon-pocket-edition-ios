@@ -1,0 +1,144 @@
+name: older-mods-fast
+# A measurement: how little of the game one more older-format mod needs compiled, for every such
+# mod a build is to take.
+#
+# The game is built once from the source prepared for older-format mods (with wrench, this
+# repository's own small one), with the compiler's incremental state, and kept as the mod builder
+# keeps a game (every file's time fixed by its content). Then, for each mod in turn: the mod is
+# applied beside wrench, the files it did not change get their fixed time back, the two build
+# scripts that write code from the game's source are checked to write what they wrote before
+# (tools/ci/mod_builder.py `settle`), and the game is built. What compiles, and how long it takes,
+# is that mod's cost. A mod the scripts write other code for is compiled as ever, and said.
+# Linux, the desktop's library, the release profile as ios.yml sets it. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/older-mods-fast.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_INCREMENTAL: "1"
+  GAME: -p horizon-client --lib --features horizon-client/horizon-extras
+jobs:
+  each:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: a
+            mods: atlas ayynoxs_map_pack chat_animation classic_zoom connected_textures distant_horizons elytratrails fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles
+          - part: b
+            mods: invisible_frames jei killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd serverify shulker_peek stuck veinminer
+          - part: c
+            mods: waymap waypoints appleskin armor_status biomecompass coords_hud dynamiclights enchantmenthints jade rightharvest smartf3 status_effect_hud treefall zoom
+    env:
+      MODS: ${{ matrix.mods }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust and the headers the client needs
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/starling-native
+          key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: The kept tool, when the cache has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+          tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+          if [ ! -x "$tool" ]; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            test -n "$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            mkdir -p "$HOME/.cache"
+            tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+          fi
+          test -x "$tool"
+      - name: The game prepared for older mods, with wrench alone
+        run: |
+          set -euo pipefail
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/base" wrench
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/base/bundles" > "$RUNNER_TEMP/stage-base.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/stage-base.log"; exit 1; }
+          python3 tools/ci/mod_builder.py snapshot . "$RUNNER_TEMP/manifest.json"
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 2
+          echo "whole=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target | tee -a "$RUNNER_TEMP/times.txt"
+          # Built from files that had the fixed time already: this must compile nothing.
+          cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/again.log" | tail -n 1
+          echo "compiled_again=$(grep -cE '^ +Compiling ' "$RUNNER_TEMP/again.log" || true)" | tee -a "$RUNNER_TEMP/times.txt"
+      - name: Each mod beside wrench
+        run: |
+          set -uo pipefail
+          for mod in $MODS; do
+            echo "::group::$mod"
+            if ! python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/with" wrench "$mod" > "$RUNNER_TEMP/fetch.log" 2>&1; then
+              echo "$mod: NOT FETCHED: $(tail -n 1 "$RUNNER_TEMP/fetch.log")" | tee -a "$RUNNER_TEMP/mods.txt"
+              echo "::endgroup::"
+              continue
+            fi
+            if ! bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/with/bundles" > "$RUNNER_TEMP/stage.log" 2>&1; then
+              echo "$mod: NOT APPLIED: $(tail -n 1 "$RUNNER_TEMP/stage.log" | cut -c1-200)" | tee -a "$RUNNER_TEMP/mods.txt"
+              echo "::endgroup::"
+              continue
+            fi
+            changed=$(python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | tee "$RUNNER_TEMP/restore.txt" | head -n 1 | sed 's/.*own; //')
+            grep -E '^  (changed|new|gone): ' "$RUNNER_TEMP/restore.txt" | head -n 30
+            python3 tools/ci/mod_builder.py settle . target/release | tee "$RUNNER_TEMP/settle.txt"
+            settled=$(grep -c ': settled: ' "$RUNNER_TEMP/settle.txt" || true)
+            began=$SECONDS
+            cargo build -v --release $GAME > "$RUNNER_TEMP/build.log" 2>&1
+            code=$?
+            took=$((SECONDS - began))
+            compiled=$(grep -E '^ +Compiling ' "$RUNNER_TEMP/build.log" | awk '{print $2}' | tr '\n' ' ')
+            grep -E '^ +Dirty ' "$RUNNER_TEMP/build.log" | cut -c1-260 | head -n 12
+            if [ "$code" != 0 ]; then
+              grep -E '^(error|warning: unused)' -A 6 "$RUNNER_TEMP/build.log" | head -n 40
+              echo "$mod: DID NOT COMPILE after ${took}s ($changed; settled $settled of 2)" | tee -a "$RUNNER_TEMP/mods.txt"
+            else
+              echo "$mod: ${took}s, compiled: ${compiled}($changed; settled $settled of 2)" | tee -a "$RUNNER_TEMP/mods.txt"
+            fi
+            if [ "$settled" != 2 ] || [ "$code" != 0 ]; then
+              # The kept game again before the next mod, or that one would pay for this one's change.
+              python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/with" wrench > /dev/null
+              bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/with/bundles" > "$RUNNER_TEMP/stage.log" 2>&1
+              python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | head -n 1
+              cargo build --release $GAME 2>&1 | tail -n 1
+            fi
+            echo "::endgroup::"
+          done
+          # And back to wrench alone: the kept game's own source must need the game's crate only.
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/with" wrench > /dev/null
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/with/bundles" > "$RUNNER_TEMP/stage.log" 2>&1
+          python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | head -n 1
+          began=$SECONDS
+          cargo build -v --release $GAME > "$RUNNER_TEMP/build.log" 2>&1
+          echo "back to wrench alone: $((SECONDS - began))s, compiled: $(grep -E '^ +Compiling ' "$RUNNER_TEMP/build.log" | awk '{print $2}' | tr '\n' ' ')" | tee -a "$RUNNER_TEMP/mods.txt"
+      - name: What each cost
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Part ${{ matrix.part }}"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/times.txt" 2>/dev/null || echo "no times"
+            cat "$RUNNER_TEMP/mods.txt" 2>/dev/null || echo "no mods"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
