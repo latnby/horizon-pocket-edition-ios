@@ -17,6 +17,7 @@ on:
       - .github/workflows/native-route-play.yml
       - tools/older_mod_wire.py
       - tools/older_mod_slots.py
+      - tools/older_mod_base.py
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-patch.rs
 permissions:
   contents: read
@@ -154,44 +155,10 @@ jobs:
       - name: The game prepared for older mods, with slots on what they patch
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          echo "COMMIT=$commit" >> "$GITHUB_ENV"
-          base="$RUNNER_TEMP/base"
-          mkdir -p "$base"
-          git archive HEAD | tar -x -C "$base"
-          find "$base" -type l -delete
-          echo "$commit" > "$base/.horizon-revision"
-          cargo fetch --locked --manifest-path "$base/Cargo.toml" > /dev/null
-          ( cd "$base" && "$TOOLS/horizon-materialize" "$base" )
-          python3 packaging/android/native_mod_adapt.py "$base" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/adapt.txt"
-          tail -n 5 "$RUNNER_TEMP/adapt.txt"
-          python3 packaging/ios/native_stage_cfg.py "$base" "$RUNNER_TEMP/all"
-          # The slots' own code is unsafe, which Starling's game crate forbids off Android.
-          python3 - "$base" <<'PY'
-          import pathlib, sys
-          lib = pathlib.Path(sys.argv[1]) / "crates/horizon-client/src/lib.rs"
-          attr = '#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
-          lines = lib.read_text(encoding="utf-8").split(chr(10))
-          if lines.count(attr) != 1:
-              sys.exit(f"{lib} no longer has: {attr}")
-          lines.remove(attr)
-          lib.write_text(chr(10).join(lines), encoding="utf-8")
-          PY
-          # The source the copies are taken from: as it is before the staging pass edits it.
-          cp -a "$base" "$RUNNER_TEMP/base-source"
-          # The old hooks' list horizon-materialize wrote: read here and by horizon-pe-patch, kept out
-          # of the source, where the staging pass refuses it (hooks are declared in Rust now).
-          mv "$base/native-hooks.json" "$RUNNER_TEMP/native-hooks.json"
-          rm -f "$RUNNER_TEMP/base-source/native-hooks.json"
-          python3 tools/older_mod_slots.py "$RUNNER_TEMP/native-hooks.json" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/slots.txt"
-          echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/slots.txt" >> "$GITHUB_ENV"
-          if ! ( cd "$base" && HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
-                   "$TOOLS/horizon-stage" "$base" "$base/points.json" "$base/internals.json" "$commit" ) \
-               > "$RUNNER_TEMP/stage.txt" 2>&1; then
-            tail -n 60 "$RUNNER_TEMP/stage.txt" | cut -c1-400
-            exit 1
-          fi
-          grep -E 'gave|staged [0-9]|exposed' "$RUNNER_TEMP/stage.txt" | cut -c1-240 || true
+          echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          python3 tools/older_mod_base.py . "$RUNNER_TEMP/base" "$RUNNER_TEMP/all" "$TOOLS" "$RUNNER_TEMP/kept"
+          echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/kept/slots.txt" >> "$GITHUB_ENV"
+          wc -l "$RUNNER_TEMP/kept/slots.txt"
       - name: Build it (what is kept for a release)
         run: |
           set -euo pipefail
@@ -205,8 +172,8 @@ jobs:
           began=$SECONDS
           mkdir -p "$RUNNER_TEMP/asked"
           cp -R "$RUNNER_TEMP/all/$MOD" "$RUNNER_TEMP/asked/"
-          "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/base-source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
-            --hooks "$RUNNER_TEMP/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
+          "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/kept/source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
+            --hooks "$RUNNER_TEMP/kept/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
           cat "$RUNNER_TEMP/patch/plan.json" | head -n 40
           if python3 -c "import json,sys; sys.exit(0 if json.load(open('$RUNNER_TEMP/patch/plan.json'))['mixins'] else 1)"; then
             "$MIXINS" apply --workspace "$RUNNER_TEMP/patch/patch-workspace" --mods "$RUNNER_TEMP/patch/patch-mods" \
@@ -222,6 +189,8 @@ jobs:
           set -e
           took=$((SECONDS - began))
           grep -E '^(error|warning: unused)' -A 12 "$RUNNER_TEMP/mod-build.log" | head -n 120 || true
+          echo "--- why each crate was compiled again:"
+          grep -E '^ +Dirty ' "$RUNNER_TEMP/mod-build.log" | cut -c1-300 | head -n 20 || true
           compiled=$(grep -E '^ +Compiling ' "$RUNNER_TEMP/mod-build.log" | awk '{print $2}' | tr '\n' ' ')
           echo "::notice::$MOD: built in ${took} s, compiled: ${compiled}"
           test "$code" = 0
@@ -238,9 +207,7 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke-*.txt
             ${{ runner.temp }}/pictures/
-            ${{ runner.temp }}/slots.txt
-            ${{ runner.temp }}/adapt.txt
-            ${{ runner.temp }}/stage.txt
+            ${{ runner.temp }}/kept/slots.txt
             ${{ runner.temp }}/mod-build.log
             ${{ runner.temp }}/patch/plan.json
           retention-days: 7

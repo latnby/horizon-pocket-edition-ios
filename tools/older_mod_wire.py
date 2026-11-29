@@ -103,10 +103,14 @@ def main():
                 path = Path(shutil.os.path.relpath(local[crate], patches / name)).as_posix()
                 manifest = tomllib.loads((local[crate] / 'Cargo.toml').read_text(encoding='utf-8'))
                 package_name = manifest['package']['name']
-                # Cargo finds a path dependency by its package's own name, dashes and all.
-                deps.append(f'{crate} = {{ package = "{package_name}", path = "{path}" }}')
+                # Cargo finds a path dependency by its package's own name, dashes and all. No
+                # feature of its own: the game turns on what it needs, and one more would make
+                # Cargo compile that crate and all above it again.
+                deps.append(f'{crate} = {{ package = "{package_name}", path = "{path}", default-features = false }}')
             elif crate in outside:
-                deps.append(f'{crate} = {toml_value(outside[crate])}')
+                spec = {'package': outside[crate]['package'], 'version': outside[crate]['version'],
+                        'default-features': False}
+                deps.append(f'{crate} = {toml_value(spec)}')
         # The game crate with the program's features, so the copies read them as the game does.
         rel = Path(shutil.os.path.relpath(local['horizon_client'], patches / name)).as_posix()
         deps = [d for d in deps if not d.startswith('horizon_client ')]

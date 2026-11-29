@@ -40,6 +40,120 @@ struct Mod {
     bridges: Vec<toml::Table>,
 }
 
+/// A support module's methods added to a game type (`impl Game<'_> { fn … }`), which a crate of
+/// its own may not add: they become an extension trait of the module, implemented for the type,
+/// and the mod's helpers import it. Returns the module's text and the traits' names.
+fn extension_traits(mod_id: &str, module: &str, text: &str) -> Result<(String, Vec<String>), String> {
+    use quote::{ToTokens, format_ident, quote};
+    let file = syn::parse_file(text).map_err(|e| format!("{mod_id}: {module}: {e}"))?;
+    let own: std::collections::BTreeSet<String> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Struct(s) => Some(s.ident.to_string()),
+            syn::Item::Enum(e) => Some(e.ident.to_string()),
+            syn::Item::Union(u) => Some(u.ident.to_string()),
+            syn::Item::Type(t) => Some(t.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    let mut traits = Vec::new();
+    let mut items = Vec::new();
+    for item in file.items {
+        let syn::Item::Impl(block) = item else {
+            items.push(item.into_token_stream());
+            continue;
+        };
+        let syn::Type::Path(ty) = &*block.self_ty else {
+            items.push(block.into_token_stream());
+            continue;
+        };
+        let name = ty.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+        if block.trait_.is_some() || own.contains(&name) {
+            items.push(block.into_token_stream());
+            continue;
+        }
+        if block.items.iter().any(|member| !matches!(member, syn::ImplItem::Fn(_))) {
+            return Err(format!(
+                "{mod_id}: {module}: `impl {}` adds more than methods to a game type",
+                block.self_ty.to_token_stream()
+            ));
+        }
+        let trait_name = format_ident!("__PeExt_{}_{}", mod_id.replace('-', "_"), traits.len());
+        let mut declared = Vec::new();
+        let mut defined = Vec::new();
+        for member in &block.items {
+            let syn::ImplItem::Fn(method) = member else { unreachable!() };
+            let sig = &method.sig;
+            let attrs: Vec<_> =
+                method.attrs.iter().filter(|a| !a.path().is_ident("inline")).collect();
+            let body = &method.block;
+            declared.push(quote!(#sig;));
+            defined.push(quote!(#(#attrs)* #sig #body));
+        }
+        let generics = &block.generics;
+        let (impl_generics, _, where_clause) = generics.split_for_impl();
+        let self_ty = &block.self_ty;
+        items.push(quote! {
+            #[allow(non_camel_case_types)]
+            pub trait #trait_name { #(#declared)* }
+            impl #impl_generics #trait_name for #self_ty #where_clause { #(#defined)* }
+        });
+        traits.push(trait_name.to_string());
+    }
+    if traits.is_empty() {
+        return Ok((text.to_owned(), traits));
+    }
+    let inner: Vec<_> = file.attrs.iter().map(|a| a.to_token_stream()).collect();
+    Ok((quote!(#(#inner)* #(#items)*).to_string(), traits))
+}
+
+/// The module path, from the game crate's root, of the module the game file `file` holds.
+fn module_of(file: &str) -> Result<String, String> {
+    let rest = file
+        .strip_prefix("crates/horizon-client/src/")
+        .and_then(|rest| rest.strip_suffix(".rs"))
+        .ok_or_else(|| format!("{file} is not a file of the game crate"))?;
+    let rest = rest.strip_suffix("/mod").unwrap_or(rest);
+    if rest == "lib" {
+        return Ok(String::new());
+    }
+    Ok(rest.replace('/', "::"))
+}
+
+/// `helper` with `use` of `traits` at the head of each function's body: a helper is compiled in
+/// the module of the function it patches, where the mod's extension traits are not in scope.
+fn import_traits(helper: &str, traits: &[String]) -> Result<String, String> {
+    if traits.is_empty() {
+        return Ok(helper.to_owned());
+    }
+    let file = syn::parse_file(helper).map_err(|e| e.to_string())?;
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(helper.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let mut at = Vec::new();
+    for item in &file.items {
+        if let syn::Item::Fn(function) = item {
+            let open = function.block.brace_token.span.open().start();
+            let line_start = lines[open.line - 1];
+            let offset = helper[line_start..]
+                .char_indices()
+                .nth(open.column)
+                .map_or(helper.len(), |(i, _)| line_start + i);
+            at.push(offset + 1);
+        }
+    }
+    let uses: String = traits
+        .iter()
+        .map(|t| format!(" #[allow(unused_imports)] use {t} as _;"))
+        .collect();
+    let mut out = helper.to_owned();
+    for offset in at.into_iter().rev() {
+        out.insert_str(offset, &uses);
+    }
+    Ok(out)
+}
+
 fn text<'a>(table: &'a toml::Table, key: &str, of: &str) -> Result<&'a str, String> {
     table
         .get(key)
@@ -165,7 +279,7 @@ fn strings(value: &toml::Value, out: &mut Vec<String>) {
     }
 }
 
-fn extras(mods: &[Mod]) -> Result<patch::Extras, String> {
+fn extras(mods: &[Mod], traits: &mut BTreeMap<String, Vec<String>>) -> Result<patch::Extras, String> {
     let mut extras = patch::Extras::default();
     let normalize = |s: &str| s.replace('-', "_").to_ascii_lowercase();
     for m in mods {
@@ -187,11 +301,21 @@ fn extras(mods: &[Mod]) -> Result<patch::Extras, String> {
         }
         for row in &m.modules {
             let path = m.dir.join(text(row, "source", of)?);
+            let file = text(row, "file", of)?.to_owned();
+            let name = text(row, "name", of)?.to_owned();
+            let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (source, added) = extension_traits(of, &name, &source)?;
+            let module = module_of(&file)?;
+            let prefix = if module.is_empty() { String::new() } else { format!("{module}::") };
+            traits
+                .entry(m.id.clone())
+                .or_default()
+                .extend(added.iter().map(|t| format!("crate::{prefix}{name}::{t}")));
             extras.modules.push(patch::SupportModule {
                 id: format!("{of}:{}", text(row, "id", of)?),
-                file: text(row, "file", of)?.to_owned(),
-                name: text(row, "name", of)?.to_owned(),
-                text: fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+                file,
+                name,
+                text: source,
                 public: row.get("visibility").and_then(toml::Value::as_str) == Some("pub"),
             });
         }
@@ -242,7 +366,8 @@ fn run(
             targets.push(target);
         }
     }
-    let extras = extras(&mods)?;
+    let mut traits = BTreeMap::new();
+    let extras = extras(&mods, &mut traits)?;
     let generated = patch::generate(source, CRATE, &targets, &extras, &index).map_err(|refused| {
         refused
             .iter()
@@ -298,6 +423,9 @@ fn run(
             row.insert("target".into(), (*copy).into());
             let from = m.dir.join(&helper);
             let bytes = fs::read_to_string(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+            let own = traits.get(&m.id).map(Vec::as_slice).unwrap_or_default();
+            let bytes =
+                import_traits(&bytes, own).map_err(|e| format!("{}: {e}", from.display()))?;
             write(&dir.join(&helper), &bytes)?;
             aimed.push(toml::Value::Table(row));
         }
