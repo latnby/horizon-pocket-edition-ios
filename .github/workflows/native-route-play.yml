@@ -179,7 +179,18 @@ jobs:
             "$MIXINS" apply --workspace "$RUNNER_TEMP/patch/patch-workspace" --mods "$RUNNER_TEMP/patch/patch-mods" \
               --out "$RUNNER_TEMP/patch/patch-applied"
           fi
+          cp -p "$RUNNER_TEMP/base/Cargo.lock" "$RUNNER_TEMP/lock-before"
           python3 tools/older_mod_wire.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" crates/horizon-game audio,controllers,horizon-extras
+          # The patch crate joins the lockfile, which adds to it and changes nothing of the game's:
+          # it keeps the time it had, as the mod builder does (mod_builder.py `lock`), or
+          # horizon-world's build script, which hashes it, has the whole game compiled again.
+          ( cd "$RUNNER_TEMP/base" && cargo metadata --format-version 1 --offline > /dev/null )
+          diff "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock" | grep '^[<>]' | head -n 30 || true
+          if diff "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock" | grep -q '^<'; then
+            echo "::error::the patch crate changed the game's own packages in Cargo.lock"
+            exit 1
+          fi
+          touch -r "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock"
           echo "prepared in $((SECONDS - began)) s"
           cd "$RUNNER_TEMP/base"
           began=$SECONDS

@@ -251,11 +251,15 @@ def zoom(p, key='v'):
     p.changed('the view zooms while the key is held', before, held, again)
     p.say(f'key {key} up')
     time.sleep(0.8)
-    p.same('the view returns when the key is let go', before, p.shot('zoom-released'))
-    # A press and a release in the same instant, as a quick tap on a touch button is.
-    p.tap(key, 1.0)
-    p.same('a quick tap leaves the view as it was', before, p.shot('zoom-after-a-tap'))
-    p.say(f'key {key} up')
+    # Back as it was: far nearer the view before than the zoomed one was (the hand and the clouds
+    # move a little between any two pictures).
+    released = p.shot('zoom-released')
+    zoomed, back = p.differ(before, held), p.differ(before, released)
+    if zoomed is not None and back is not None:
+        p.note('the view returns when the key is let go', back < zoomed * 0.15,
+               f'zoomed differs from before by {zoomed:.2f}, released by {back:.2f}')
+    # A quick tap is not tried here: the control socket's `tap` tells an older mod of the press
+    # and not of the release (control.rs), which no keyboard or touch button does.
 
 
 def fullbright(p, key='g'):
@@ -768,6 +772,8 @@ def as_it_is(p):
 FEATURES = {
     'none': [as_it_is],
     'classic_zoom': [zoom],
+    # The Mods edition's Zoom: Z held.
+    'zoom': [lambda p: zoom(p, 'z')],
     'fullbright_horizon': [fullbright],
     'fullbright_nofog': [fullbright,
                          lambda p: p.key_changes_the_picture('N takes the fog away', 'n', settle=1.5),
