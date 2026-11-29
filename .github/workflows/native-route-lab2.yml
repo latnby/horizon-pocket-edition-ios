@@ -77,9 +77,17 @@ jobs:
           ( cd "$all" && "$RUNNER_TEMP/tools/release/horizon-stage" "$all" "$all/points.json" "$all/internals.json" "$commit" ) > "$RUNNER_TEMP/stage-all.txt" 2>&1 \
             || { tail -n 30 "$RUNNER_TEMP/stage-all.txt"; exit 1; }
           cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
-          # $MODS is a list of ids.
-          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/mods" $MODS > "$RUNNER_TEMP/fetch.txt" 2>&1 \
-            || { tail -n 20 "$RUNNER_TEMP/fetch.txt"; exit 1; }
+          # $MODS is a list of ids; a fetch takes at most 32, so they come in two halves.
+          mkdir -p "$RUNNER_TEMP/mods/bundles"
+          set -- $MODS
+          half=$(( ($# + 1) / 2 ))
+          first="${*:1:$half}"
+          second="${*:$((half + 1))}"
+          for part in "$first" "$second"; do
+            python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/part" $part > "$RUNNER_TEMP/fetch.txt" 2>&1 \
+              || { tail -n 20 "$RUNNER_TEMP/fetch.txt"; exit 1; }
+            cp -R "$RUNNER_TEMP/part/bundles/." "$RUNNER_TEMP/mods/bundles/"
+          done
           ls "$RUNNER_TEMP/mods/bundles" | wc -l
           python3 tools/older_mod_slots.py "$all/functions.json" "$RUNNER_TEMP/mods/bundles" > "$RUNNER_TEMP/slots.txt"
           wc -l "$RUNNER_TEMP/slots.txt"
