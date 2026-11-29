@@ -179,7 +179,11 @@ jobs:
           PY
           # The source the copies are taken from: as it is before the staging pass edits it.
           cp -a "$base" "$RUNNER_TEMP/base-source"
-          python3 tools/older_mod_slots.py "$base/native-hooks.json" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/slots.txt"
+          # The old hooks' list horizon-materialize wrote: read here and by horizon-pe-patch, kept out
+          # of the source, where the staging pass refuses it (hooks are declared in Rust now).
+          mv "$base/native-hooks.json" "$RUNNER_TEMP/native-hooks.json"
+          rm -f "$RUNNER_TEMP/base-source/native-hooks.json"
+          python3 tools/older_mod_slots.py "$RUNNER_TEMP/native-hooks.json" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/slots.txt"
           echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/slots.txt" >> "$GITHUB_ENV"
           if ! ( cd "$base" && HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
                    "$TOOLS/horizon-stage" "$base" "$base/points.json" "$base/internals.json" "$commit" ) \
@@ -202,7 +206,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asked"
           cp -R "$RUNNER_TEMP/all/$MOD" "$RUNNER_TEMP/asked/"
           "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/base-source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
-            --hooks "$RUNNER_TEMP/base/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
+            --hooks "$RUNNER_TEMP/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
           cat "$RUNNER_TEMP/patch/plan.json" | head -n 40
           if python3 -c "import json,sys; sys.exit(0 if json.load(open('$RUNNER_TEMP/patch/plan.json'))['mixins'] else 1)"; then
             "$MIXINS" apply --workspace "$RUNNER_TEMP/patch/patch-workspace" --mods "$RUNNER_TEMP/patch/patch-mods" \
