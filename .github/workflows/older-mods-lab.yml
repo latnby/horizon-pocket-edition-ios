@@ -1,8 +1,14 @@
 name: older-mods-lab
-# A measurement, not a check: how long the game's own crate takes to compile again once an
-# older-format mod is applied to it, with the compiler keeping its earlier work (incremental) and
-# without. An older-format mod is source inserted into the game, so every build with one compiles
-# the game's crate again: this says what that costs, and what a kept incremental state saves.
+# A measurement, not a check: what one more older-format mod costs to build once the game is
+# kept as prepared for such mods.
+#
+# Applying an older-format mod does two things to the source: it prepares the game for mods of
+# that format (the same changes whatever the mod, in some forty files of five crates), and it
+# inserts the mod. The first run of this lab timed both together, which is nearly the whole game.
+# Here the game is built from the prepared source with one small mod in it (wrench, this
+# repository's own), kept as the mod builder keeps a game (every file's time fixed by its
+# content), and then built again with the mod under test beside wrench: what compiles then is that
+# mod's own cost. With the compiler's incremental state kept, and without.
 # Linux, the desktop's library, the release profile as ios.yml sets it. Nothing is kept or offered.
 on:
   push:
@@ -25,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mod: [classic_zoom, jei]
+        mod: [classic_zoom, jei, veinminer]
         incremental: ["0", "1"]
     env:
       CARGO_INCREMENTAL: ${{ matrix.incremental }}
@@ -58,42 +64,35 @@ jobs:
             tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
           fi
           test -x "$tool"
-      - name: The game as it is
-        run: |
-          set -euo pipefail
-          began=$SECONDS
-          cargo build --release $GAME 2>&1 | tail -n 3
-          echo "whole=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
-          # The game's own crate alone: touched, so only it and what reads it compile again.
-          touch crates/horizon-client/src/game.rs
-          began=$SECONDS
-          cargo build --release $GAME 2>&1 | tail -n 3
-          echo "touched=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
-          du -sm target | tee -a "$RUNNER_TEMP/times.txt"
-          du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
-          du -sm target/release/incremental/* 2>/dev/null | sort -rn | head -n 6 | tee -a "$RUNNER_TEMP/times.txt" || true
-          # As the mod builder does: every file gets a fixed, old time by its content, so that
-          # after the mod is applied only the files it really changed count as changed.
-          python3 tools/ci/mod_builder.py snapshot . "$RUNNER_TEMP/manifest.json"
-          began=$SECONDS
-          cargo build --release $GAME 2>&1 | tail -n 2
-          echo "after_snapshot=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
-      - name: The game with the mod applied
+      - name: The game prepared for older mods, with wrench alone
         run: |
           set -euo pipefail
           cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
-          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" "$MOD"
-          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" > "$RUNNER_TEMP/stage.log" 2>&1 \
-            || { tail -n 40 "$RUNNER_TEMP/stage.log"; exit 1; }
-          git status --short | head -n 30
-          # Only what the mod changed keeps its new time.
-          python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | head -n 60
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/base" wrench
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/base/bundles" > "$RUNNER_TEMP/stage-base.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/stage-base.log"; exit 1; }
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 2
+          echo "whole=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target | tee -a "$RUNNER_TEMP/times.txt"
+          du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
+          python3 tools/ci/mod_builder.py snapshot . "$RUNNER_TEMP/manifest.json"
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 2
+          echo "nothing_changed=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+      - name: The same game with the mod beside wrench
+        run: |
+          set -euo pipefail
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/with" wrench "$MOD"
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/with/bundles" > "$RUNNER_TEMP/stage-with.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/stage-with.log"; exit 1; }
+          # Only what this mod changed keeps its new time.
+          python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | head -n 40 | tee "$RUNNER_TEMP/restore.txt"
+          head -n 1 "$RUNNER_TEMP/restore.txt" >> "$RUNNER_TEMP/times.txt"
           began=$SECONDS
           cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/with-mod.log" | tail -n 3
           echo "with_mod=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
-          python3 tools/ci/mod_builder.py summary "$RUNNER_TEMP/with-mod.log" "With $MOD" | tee -a "$RUNNER_TEMP/times.txt" || true
-          grep -E '^ +Compiling ' "$RUNNER_TEMP/with-mod.log" | awk '{print $2}' | tr '\n' ' ' | tee -a "$RUNNER_TEMP/times.txt"
-          echo | tee -a "$RUNNER_TEMP/times.txt"
+          echo "compiled: $(grep -E '^ +Compiling ' "$RUNNER_TEMP/with-mod.log" | awk '{print $2}' | tr '\n' ' ')" | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
       - name: What it cost
         if: ${{ always() }}
@@ -103,6 +102,7 @@ jobs:
             echo
             echo '```'
             cat "$RUNNER_TEMP/times.txt" 2>/dev/null || echo "no times"
+            cat "$RUNNER_TEMP/restore.txt" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::$MOD incremental=$CARGO_INCREMENTAL: $(tr '\n' ' ' < "$RUNNER_TEMP/times.txt" 2>/dev/null)"
