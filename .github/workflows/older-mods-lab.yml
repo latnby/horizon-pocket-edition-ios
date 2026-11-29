@@ -71,6 +71,13 @@ jobs:
           echo "touched=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
+          du -sm target/release/incremental/* 2>/dev/null | sort -rn | head -n 6 | tee -a "$RUNNER_TEMP/times.txt" || true
+          # As the mod builder does: every file gets a fixed, old time by its content, so that
+          # after the mod is applied only the files it really changed count as changed.
+          python3 tools/ci/mod_builder.py snapshot . "$RUNNER_TEMP/manifest.json"
+          began=$SECONDS
+          cargo build --release $GAME 2>&1 | tail -n 2
+          echo "after_snapshot=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
       - name: The game with the mod applied
         run: |
           set -euo pipefail
@@ -78,10 +85,15 @@ jobs:
           python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" "$MOD"
           bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" > "$RUNNER_TEMP/stage.log" 2>&1 \
             || { tail -n 40 "$RUNNER_TEMP/stage.log"; exit 1; }
-          git status --short | head -n 20
+          git status --short | head -n 30
+          # Only what the mod changed keeps its new time.
+          python3 tools/ci/mod_builder.py restore . "$RUNNER_TEMP/manifest.json" | head -n 60
           began=$SECONDS
-          cargo build --release $GAME 2>&1 | tail -n 3
+          cargo build -v --release $GAME 2>&1 | python3 tools/ci/mod_builder.py log "$RUNNER_TEMP/with-mod.log" | tail -n 3
           echo "with_mod=$((SECONDS - began))" | tee -a "$RUNNER_TEMP/times.txt"
+          python3 tools/ci/mod_builder.py summary "$RUNNER_TEMP/with-mod.log" "With $MOD" | tee -a "$RUNNER_TEMP/times.txt" || true
+          grep -E '^ +Compiling ' "$RUNNER_TEMP/with-mod.log" | awk '{print $2}' | tr '\n' ' ' | tee -a "$RUNNER_TEMP/times.txt"
+          echo | tee -a "$RUNNER_TEMP/times.txt"
           du -sm target/release/incremental 2>/dev/null | tee -a "$RUNNER_TEMP/times.txt" || true
       - name: What it cost
         if: ${{ always() }}
