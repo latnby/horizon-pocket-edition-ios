@@ -117,8 +117,11 @@ class Probe:
         """Day, clear, the player on flat ground looking south at a small wall of things worth
         looking at: gold, ores, glass, a chest. Where it stands (block coordinates)."""
         self.close_screens()
-        for line in ('gamerule doDaylightCycle false', 'gamerule doWeatherCycle false', 'gamerule doMobSpawning false',
-                     'time set 6000', 'weather clear'):
+        # No command's answer in the chat (it would be in every picture), and a world that holds
+        # still: the game rules by the names this version gives them.
+        for line in ('gamerule send_command_feedback false', 'gamerule advance_time false',
+                     'gamerule advance_weather false', 'gamerule spawn_mobs false',
+                     'time set 6000', 'weather clear', 'kill @e[type=!minecraft:player]'):
             self.command(line)
         time.sleep(0.5)
         x, y, z = (math.floor(v) for v in self.position())

@@ -101,7 +101,11 @@ def main():
     report = {'mod': args.mod}
     # Short: Unix socket paths are limited to about 100 bytes.
     with tempfile.TemporaryDirectory(prefix='oms-', dir='/tmp') as directory:
-        game = wu.Game(side, Path(directory) / 'g')
+        # A player past the tutorial: its hints would lie over the corner mods draw in.
+        home = Path(directory) / 'g'
+        home.mkdir(parents=True)
+        (home / 'options.txt').write_text('tutorialStep:5\n', encoding='utf-8')
+        game = wu.Game(side, home)
         log = ''
         try:
             wu.open_world(game)
