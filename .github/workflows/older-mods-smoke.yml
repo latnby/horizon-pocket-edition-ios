@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/older-mods-smoke.yml
       - tools/older_mod_smoke.py
+      - tools/older_mod_features.py
 permissions:
   contents: read
   actions: read
@@ -83,8 +84,19 @@ jobs:
         run: cargo build --profile fast -p horizon-game --bin horizon-client
       - name: Play it without any mod
         run: |
-          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod none \
-            --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources"
+          set -o pipefail
+          python3 -m pip install --quiet --user pillow
+          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod none --pictures "$RUNNER_TEMP/pictures" \
+            --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-none.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: older-smoke-none
+          path: |
+            ${{ runner.temp }}/smoke-*.txt
+            ${{ runner.temp }}/pictures/
+          retention-days: 7
+          if-no-files-found: ignore
 
   smoke:
     needs: prepare
@@ -179,12 +191,15 @@ jobs:
       - name: Play the game with ${{ matrix.mod }}
         run: |
           set -o pipefail
-          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" \
+          python3 -m pip install --quiet --user pillow
+          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" --pictures "$RUNNER_TEMP/pictures" \
             --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-$MOD.txt"
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
           name: older-smoke-${{ matrix.mod }}
-          path: ${{ runner.temp }}/smoke-*.txt
+          path: |
+            ${{ runner.temp }}/smoke-*.txt
+            ${{ runner.temp }}/pictures/
           retention-days: 7
           if-no-files-found: ignore

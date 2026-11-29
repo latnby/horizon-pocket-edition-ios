@@ -7,8 +7,12 @@ walking, jumping, hitting a block, the inventory, the chat, the keys mods take f
 (each tapped, and whatever screen one opens closed again), the pause menu, then leaving the world
 and opening it again from its save. The mod's hooks run on every tick and frame of that.
 
-It passes when the game answered throughout, never panicked, and the world opened both times.
-It does not say the mod does what it is for: that is seen on a phone.
+Then what the mod is for is tried (tools/older_mod_features.py): the thing done, and what came of
+it measured or pictured. `--pictures DIR` keeps the pictures.
+
+It passes when the game answered throughout, never panicked, and the world opened both times;
+with `--strict`, also only when no measured feature failed. What the pictures show is a person's
+to judge, and how the mod is worked by touch is a phone's to show.
 
     python3 tools/older_mod_smoke.py --client target/fast/horizon-client --resources resources --mod zoom --xvfb --offscreen
 """
@@ -20,6 +24,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import older_mod_features  # noqa: E402
 import test_friends as tf  # noqa: E402
 import world_upgrade as wu  # noqa: E402
 
@@ -85,6 +90,8 @@ def main():
     parser.add_argument('--resources', type=Path, required=True)
     parser.add_argument('--mod', required=True)
     parser.add_argument('--seconds', type=int, default=15, help='how long the world is played after the keys')
+    parser.add_argument('--pictures', type=Path, help='where the pictures of the features are kept')
+    parser.add_argument('--strict', action='store_true', help='a measured feature that failed fails the run')
     parser.add_argument('--offscreen', action='store_true', help='run the game without a window')
     parser.add_argument('--xvfb', action='store_true', help='run the game under xvfb-run (headless Linux)')
     args = parser.parse_args()
@@ -99,6 +106,9 @@ def main():
         try:
             wu.open_world(game)
             report['first'] = play(game, args.seconds)
+            pictures = (args.pictures or Path(directory) / 'pictures').resolve()
+            report['features'] = older_mod_features.run(game, pictures, args.mod)
+            back_to_the_world(game)
             wu.close_world(game)
             # The world as the game with the mod saved it opens again.
             wu.open_world(game)
@@ -117,7 +127,13 @@ def main():
     report['mentions'] = [line[:200] for line in lines if args.mod in line][:5]
     if panics:
         report['passed'] = False
+    failed = [f for f in report.get('features', []) if f['ok'] is False]
+    if args.strict and failed:
+        report['passed'] = False
     print(json.dumps(report, indent=1))
+    for feature in report.get('features', []):
+        word = {True: 'works', False: 'DOES NOT', None: 'pictures'}[feature['ok']]
+        print(f"{args.mod}: {word}: {feature['feature']} ({feature['detail']})")
     if not report['passed']:
         print('--- log tail ---')
         print('\n'.join(lines[-80:]))
