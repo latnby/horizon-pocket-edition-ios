@@ -181,6 +181,10 @@ def mark_lower_targets(base, targets):
         if krate == 'horizon_client':
             continue
         name = rest.rsplit('::', 1)[-1]
+        if ' as ' in rest:
+            # The staging pass takes the mark on a free function or an inherent method only.
+            print(f'older_mod_base: {target}: the method of a trait takes no mark; not marked')
+            continue
         owner = None
         typed = re.search(r'(?:<\s*)?([A-Z]\w*)(?:<[^>]*>)?(?:\s+as\s+[\w:]+(?:<[^>]*>)?\s*>)?::' + re.escape(name) + '$', rest)
         if typed:
