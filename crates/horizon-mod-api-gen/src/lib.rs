@@ -678,6 +678,8 @@ pub mod internals_view;
 pub mod loops;
 pub mod notes;
 pub mod patch;
+// Horizon PE: only the functions a build's mods patch get a slot (pe_slots.rs).
+pub mod pe_slots;
 pub mod points;
 pub mod replace;
 pub(crate) mod source;

@@ -1,0 +1,157 @@
+name: native-route-lab2
+# A measurement: the game with replacement slots only on the functions the older-format mods
+# patch (HORIZON_PE_SLOTS, crates/horizon-mod-api-gen/src/pe_slots.rs), beside the game as every
+# release is built. With a slot on every function the world's tick cost a twentieth more
+# (native-route-lab); with a few hundred it should cost nothing that can be measured.
+#
+# The list is made here: one staging pass over a copy gives the game's function index, the mods'
+# bundles are fetched, and tools/older_mod_slots.py picks what they target. A second copy is
+# staged with the list and built. Both programs play the same thing in turn (tools/game_speed.py).
+# Linux, a virtual screen and a software GPU. Nothing is kept or offered.
+on:
+  push:
+    branches: [older-mods]
+    paths:
+      - .github/workflows/native-route-lab2.yml
+      - tools/older_mod_slots.py
+      - crates/horizon-mod-api-gen/src/pe_slots.rs
+permissions:
+  contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  MODS: >-
+    atlas ayynoxs_map_pack chat_animation classic_zoom connected_textures distant_horizons elytratrails
+    fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics
+    inventory_profiles invisible_frames jei killc light_overlay lookat mod_menu rarity_borders resourcify
+    rider_hud rmotd serverify shulker_peek stuck veinminer waymap waypoints appleskin armor_status
+    biomecompass coords_hud dynamiclights enchantmenthints jade rightharvest smartf3 status_effect_hud
+    treefall zoom
+jobs:
+  limited:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the game links against, a virtual screen and a software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+          nproc; grep -m1 'model name' /proc/cpuinfo
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/cache@v4
+        with:
+          path: minecraft
+          key: world-upgrade-minecraft-${{ hashFiles('research-lock.json') }}
+      - name: The tools, with their own tests
+        run: |
+          set -euo pipefail
+          cargo test --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen --lib pe_slots 2>&1 | tail -n 6
+          cargo build --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen \
+            --bin horizon-stage --bin horizon-pe-patch 2>&1 | tail -n 30
+          ls -l "$RUNNER_TEMP/tools/release/horizon-stage" "$RUNNER_TEMP/tools/release/horizon-pe-patch"
+      - name: The functions the mods patch
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          all="$RUNNER_TEMP/staged-all"
+          mkdir -p "$all"
+          git archive HEAD | tar -x -C "$all"
+          ( cd "$all" && "$RUNNER_TEMP/tools/release/horizon-stage" "$all" "$all/points.json" "$all/internals.json" "$commit" ) > "$RUNNER_TEMP/stage-all.txt" 2>&1 \
+            || { tail -n 30 "$RUNNER_TEMP/stage-all.txt"; exit 1; }
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          # $MODS is a list of ids.
+          python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/mods" $MODS > "$RUNNER_TEMP/fetch.txt" 2>&1 \
+            || { tail -n 20 "$RUNNER_TEMP/fetch.txt"; exit 1; }
+          ls "$RUNNER_TEMP/mods/bundles" | wc -l
+          python3 tools/older_mod_slots.py "$all/functions.json" "$RUNNER_TEMP/mods/bundles" > "$RUNNER_TEMP/slots.txt"
+          wc -l "$RUNNER_TEMP/slots.txt"
+          head -n 12 "$RUNNER_TEMP/slots.txt"
+          rm -rf "$all"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: older-mod-slots-${{ matrix.machine }}
+          path: ${{ runner.temp }}/slots.txt
+          retention-days: 7
+      - name: The game as every release is built
+        run: |
+          set -euo pipefail
+          began=$SECONDS
+          cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/plain" 2>&1 | tail -n 1
+          echo "::notice::plain: built in $((SECONDS - began)) s"
+      - name: Prepare the game files
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/minecraft" > server-jar.txt <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import ios_prepare
+          import lab
+          print(ios_prepare.download_game(lab.pinned_version(), Path(sys.argv[1]).resolve()))
+          PY
+          server=$(tail -n 1 server-jar.txt)
+          export HORIZON_HOME="$RUNNER_TEMP/prepare/home" HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/prepare/launcher"
+          export XDG_DATA_HOME="$RUNNER_TEMP/prepare/data" XDG_CONFIG_HOME="$RUNNER_TEMP/prepare/config"
+          cargo run --release --target-dir "$RUNNER_TEMP/plain" -p horizon-prepare -- --root "$PWD" --prepare --complete \
+            --minecraft-dir "$GITHUB_WORKSPACE/minecraft" --server-jar "$server" --java-home "$JAVA_HOME" \
+            --output "$RUNNER_TEMP/resources"
+      - name: The game with slots on those functions only
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          staged="$RUNNER_TEMP/staged"
+          mkdir -p "$staged"
+          git archive HEAD | tar -x -C "$staged"
+          ( cd "$staged" && HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
+              "$RUNNER_TEMP/tools/release/horizon-stage" "$staged" "$staged/points.json" "$staged/internals.json" "$commit" ) 2>&1 \
+            | tee "$RUNNER_TEMP/stage.txt" | grep -E 'replacement slots|^staged|gave|exposed' | cut -c1-300
+          cd "$staged"
+          # The slots' own code is unsafe, which Starling's game crate forbids off Android: the
+          # attribute goes from this copy, as native_stage.sh takes it out for the older mods.
+          python3 - <<'PY'
+          import pathlib, sys
+          lib = pathlib.Path("crates/horizon-client/src/lib.rs")
+          attr = '#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
+          lines = lib.read_text(encoding="utf-8").split(chr(10))
+          if lines.count(attr) != 1:
+              sys.exit(f"{lib} no longer has: {attr}")
+          lines.remove(attr)
+          lib.write_text(chr(10).join(lines), encoding="utf-8")
+          PY
+          began=$SECONDS
+          HORIZON_GAME_BUILD_ID=$commit HORIZON_PE_SLOTS="$RUNNER_TEMP/slots.txt" \
+            cargo build --release -p horizon-game --bin horizon-client --target-dir "$RUNNER_TEMP/slotted" 2>&1 | tail -n 30
+          echo "::notice::with slots on the listed functions: built in $((SECONDS - began)) s; $(grep -E 'gave' "$RUNNER_TEMP/stage.txt" | cut -c1-200)"
+          mkdir -p "$RUNNER_TEMP/programs"
+          cp "$RUNNER_TEMP/plain/release/horizon-client" "$RUNNER_TEMP/programs/plain"
+          cp "$RUNNER_TEMP/slotted/release/horizon-client" "$RUNNER_TEMP/programs/limited"
+      - name: Play each in turn
+        run: |
+          set -o pipefail
+          p="$RUNNER_TEMP/programs"
+          python3 tools/game_speed.py --xvfb --offscreen --rounds 6 --resources "$RUNNER_TEMP/resources" \
+            plain="$p/plain" plain_again="$p/plain" limited="$p/limited" | tee "$RUNNER_TEMP/speed.txt"
+          {
+            echo "### Machine ${{ matrix.machine }}"
+            echo '```'
+            sed -n '/^medians/,$p' "$RUNNER_TEMP/speed.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
