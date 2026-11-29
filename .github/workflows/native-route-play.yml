@@ -122,7 +122,7 @@ jobs:
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
               --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
             test -n "$run"
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/prepared"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
             mkdir -p "$HOME/.cache"
             tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
           fi
