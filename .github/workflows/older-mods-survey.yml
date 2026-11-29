@@ -75,6 +75,20 @@ jobs:
                   print(f"\nnot read: {r['id']}")
           PY
           python3 -c 'import json,sys; rows=json.load(open(sys.argv[1])); got=[r for r in rows if r.get("fetched")]; print("::notice::read", len(got), "of", len(rows), "- hook points only:", " ".join(r["id"] for r in got if r["elsewhere"] == 0))' "$RUNNER_TEMP/out/survey.json"
+      # What each mod is worked with: the keys it binds, the commands it answers, its settings.
+      # Read from its source as text, for the tests that try each feature.
+      - name: Each mod's keys, commands and settings
+        if: ${{ always() }}
+        run: |
+          python3 tools/older_mod_facts.py "$RUNNER_TEMP" > "$RUNNER_TEMP/out/facts.json"
+          wc -c "$RUNNER_TEMP/out/facts.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: older-mods-facts
+          path: ${{ runner.temp }}/out/facts.json
+          retention-days: 14
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
