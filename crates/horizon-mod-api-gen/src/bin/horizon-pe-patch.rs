@@ -13,11 +13,16 @@
 //!   OUT/patch-mods/<mod>/          each mod's rows aimed at the copies, as horizon-mixins reads
 //!   OUT/plan.json                  the crates, and each copy's install with the mods that asked
 //!
-//!     horizon-pe-patch SOURCE BUILD_DATA OUT MOD_DIR...
+//!     horizon-pe-patch SOURCE BUILD_DATA OUT [--hooks CATALOG] MOD_DIR...
 //!
 //! SOURCE is the game's source as the commit has it; BUILD_DATA the folder the staging pass
-//! wrote `functions.json` into. Published loops (`[[native.loop]]`) are refused by name: not
-//! taken here yet.
+//! wrote `functions.json` into. A MOD_DIR is a mod of the newer format (`horizon-mod.toml`, its
+//! `[native]` rows) or a bundle of the older one (`horizon-mixin.toml`): the older format's
+//! `[[injection]]`, `[[module]]` and `[[bridge]]` are the rows the newer format took over as
+//! `[[native.mixin]]`, `[[native.module]]` and `[[native.bridge]]`, so a bundle is read as it
+//! is. A row of the older format that names a hook instead of a function (`hook = "frame"`) is
+//! resolved through CATALOG, the hooks' list horizon-materialize writes (`native-hooks.json`).
+//! Published loops (`[[native.loop]]`) and added fields (`[[state]]`) are refused by name.
 use horizon_mod_api_gen::{functions, patch};
 use std::collections::BTreeMap;
 use std::fs;
@@ -57,8 +62,73 @@ fn rows(native: &toml::Table, key: &str, of: &str) -> Result<Vec<toml::Table>, S
     }
 }
 
-fn read_mod(dir: &Path) -> Result<Mod, String> {
+/// The hooks' list: a hook's function by its name and version.
+type Hooks = BTreeMap<(String, i64), String>;
+
+fn read_hooks(path: &Path) -> Result<Hooks, String> {
+    let of = path.display().to_string();
+    let catalog: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(path).map_err(|e| format!("{of}: {e}"))?,
+    )
+    .map_err(|e| format!("{of}: {e}"))?;
+    let mut hooks = Hooks::new();
+    for hook in catalog["hooks"].as_array().ok_or_else(|| format!("{of}: no hooks"))? {
+        let (Some(name), Some(version), Some(target)) = (
+            hook["name"].as_str(),
+            hook["version"].as_i64(),
+            hook["target"].as_str(),
+        ) else {
+            return Err(format!("{of}: a hook without a name, version and target: {hook}"));
+        };
+        hooks.insert((name.to_owned(), version), target.to_owned());
+    }
+    Ok(hooks)
+}
+
+/// A bundle of the older format: its rows are the newer format's under their older names.
+fn read_bundle(dir: &Path, hooks: &Hooks) -> Result<Mod, String> {
+    let path = dir.join("horizon-mixin.toml");
+    let of = path.display().to_string();
+    let manifest: toml::Table = fs::read_to_string(&path)
+        .map_err(|e| format!("{of}: {e}"))?
+        .parse()
+        .map_err(|e| format!("{of}: {e}"))?;
+    let about = manifest
+        .get("mod")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{of}: no [mod]"))?;
+    if !rows(&manifest, "state", &of)?.is_empty() {
+        return Err(format!("{of}: [[state]] adds fields to the game's types, which a game built once can't take"));
+    }
+    let mut mixins = Vec::new();
+    for mut row in rows(&manifest, "injection", &of)? {
+        if !row.contains_key("target") {
+            let name = text(&row, "hook", &of)?.to_owned();
+            let version = row.get("hook_version").and_then(toml::Value::as_integer).unwrap_or(1);
+            let target = hooks.get(&(name.clone(), version)).ok_or_else(|| {
+                format!("{of}: the hook {name} (version {version}) is not in the hooks' list")
+            })?;
+            row.insert("target".into(), target.clone().into());
+        }
+        row.remove("hook");
+        row.remove("hook_version");
+        mixins.push(row);
+    }
+    Ok(Mod {
+        id: text(about, "id", &of)?.to_owned(),
+        version: text(about, "version", &of)?.to_owned(),
+        dir: dir.to_owned(),
+        mixins,
+        modules: rows(&manifest, "module", &of)?,
+        bridges: rows(&manifest, "bridge", &of)?,
+    })
+}
+
+fn read_mod(dir: &Path, hooks: &Hooks) -> Result<Mod, String> {
     let path = dir.join("horizon-mod.toml");
+    if !path.is_file() && dir.join("horizon-mixin.toml").is_file() {
+        return read_bundle(dir, hooks);
+    }
     let of = path.display().to_string();
     let manifest: toml::Table = fs::read_to_string(&path)
         .map_err(|e| format!("{of}: {e}"))?
@@ -147,8 +217,14 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn run(source: &Path, data: &Path, out: &Path, dirs: &[PathBuf]) -> Result<(), String> {
-    let mods = dirs.iter().map(|dir| read_mod(dir)).collect::<Result<Vec<_>, _>>()?;
+fn run(
+    source: &Path,
+    data: &Path,
+    out: &Path,
+    hooks: &Hooks,
+    dirs: &[PathBuf],
+) -> Result<(), String> {
+    let mods = dirs.iter().map(|dir| read_mod(dir, hooks)).collect::<Result<Vec<_>, _>>()?;
     let path = data.join(functions::FILE);
     let index_text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (build, index): (_, functions::FunctionIndex) =
@@ -275,12 +351,25 @@ fn run(source: &Path, data: &Path, out: &Path, dirs: &[PathBuf]) -> Result<(), S
 }
 
 fn main() {
-    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut hooks = Hooks::new();
+    if let Some(at) = args.iter().position(|a| a.as_os_str() == "--hooks") {
+        if at + 1 >= args.len() {
+            eprintln!("horizon-pe-patch: --hooks names a file");
+            std::process::exit(2);
+        }
+        let file = args.remove(at + 1);
+        args.remove(at);
+        hooks = read_hooks(&file).unwrap_or_else(|why| {
+            eprintln!("horizon-pe-patch: {why}");
+            std::process::exit(1);
+        });
+    }
     if args.len() < 4 {
-        eprintln!("usage: horizon-pe-patch SOURCE BUILD_DATA OUT MOD_DIR...");
+        eprintln!("usage: horizon-pe-patch SOURCE BUILD_DATA OUT [--hooks CATALOG] MOD_DIR...");
         std::process::exit(2);
     }
-    if let Err(why) = run(&args[0], &args[1], &args[2], &args[3..]) {
+    if let Err(why) = run(&args[0], &args[1], &args[2], &hooks, &args[3..]) {
         eprintln!("horizon-pe-patch: {why}");
         std::process::exit(1);
     }
