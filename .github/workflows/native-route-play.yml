@@ -18,6 +18,8 @@ on:
       - tools/older_mod_wire.py
       - tools/older_mod_slots.py
       - tools/older_mod_base.py
+      - tools/older_mod_try.sh
+      - tools/older_mod_features.py
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-patch.rs
 permissions:
   contents: read
@@ -94,9 +96,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mod: [classic_zoom, zoom, veinminer]
+        include:
+          - part: a
+            mods: zoom classic_zoom veinminer appleskin armor_status biomecompass coords_hud dynamiclights enchantmenthints jade rightharvest
+          - part: b
+            mods: shulker_peek smartf3 status_effect_hud treefall waymap connected_textures atlas ayynoxs_map_pack chat_animation distant_horizons
+          - part: c
+            mods: elytratrails fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles invisible_frames jei
+          - part: d
+            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd serverify stuck waypoints
     env:
-      MOD: ${{ matrix.mod }}
+      PART_MODS: ${{ matrix.mods }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,60 +176,36 @@ jobs:
           began=$SECONDS
           HORIZON_GAME_BUILD_ID=$COMMIT cargo build --profile fast -p horizon-game --bin horizon-client 2>&1 | tail -n 20
           echo "::notice::the prepared game: built in $((SECONDS - began)) s"
-      - name: Add ${{ matrix.mod }}, as a build with it does
+      - name: Each mod of this part, as a build with it does, then played
         run: |
-          set -euo pipefail
-          began=$SECONDS
-          mkdir -p "$RUNNER_TEMP/asked"
-          cp -R "$RUNNER_TEMP/all/$MOD" "$RUNNER_TEMP/asked/"
-          "$TOOLS/horizon-pe-patch" "$RUNNER_TEMP/prepared/source" "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" \
-            --hooks "$RUNNER_TEMP/prepared/native-hooks.json" "$RUNNER_TEMP/asked/$MOD"
-          cat "$RUNNER_TEMP/patch/plan.json" | head -n 40
-          if python3 -c "import json,sys; sys.exit(0 if json.load(open('$RUNNER_TEMP/patch/plan.json'))['mixins'] else 1)"; then
-            "$MIXINS" apply --workspace "$RUNNER_TEMP/patch/patch-workspace" --mods "$RUNNER_TEMP/patch/patch-mods" \
-              --out "$RUNNER_TEMP/patch/patch-applied"
-          fi
-          cp -p "$RUNNER_TEMP/base/Cargo.lock" "$RUNNER_TEMP/lock-before"
-          python3 tools/older_mod_wire.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/patch" crates/horizon-game audio,controllers,horizon-extras
-          # The patch crate joins the lockfile, which adds to it and changes nothing of the game's:
-          # it keeps the time it had, as the mod builder does (mod_builder.py `lock`), or
-          # horizon-world's build script, which hashes it, has the whole game compiled again.
-          ( cd "$RUNNER_TEMP/base" && cargo metadata --format-version 1 --offline > /dev/null )
-          diff "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock" | grep '^[<>]' | head -n 30 || true
-          if diff "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock" | grep -q '^<'; then
-            echo "::error::the patch crate changed the game's own packages in Cargo.lock"
-            exit 1
-          fi
-          touch -r "$RUNNER_TEMP/lock-before" "$RUNNER_TEMP/base/Cargo.lock"
-          echo "prepared in $((SECONDS - began)) s"
-          cd "$RUNNER_TEMP/base"
-          began=$SECONDS
-          set +e
-          HORIZON_GAME_BUILD_ID=$COMMIT cargo build -v --profile fast -p horizon-game --bin horizon-client > "$RUNNER_TEMP/mod-build.log" 2>&1
-          code=$?
-          set -e
-          took=$((SECONDS - began))
-          grep -E '^(error|warning: unused)' -A 12 "$RUNNER_TEMP/mod-build.log" | head -n 120 || true
-          echo "--- why each crate was compiled again:"
-          grep -E '^ +Dirty ' "$RUNNER_TEMP/mod-build.log" | cut -c1-300 | head -n 20 || true
-          compiled=$(grep -E '^ +Compiling ' "$RUNNER_TEMP/mod-build.log" | awk '{print $2}' | tr '\n' ' ')
-          echo "::notice::$MOD: built in ${took} s, compiled: ${compiled}"
-          test "$code" = 0
-      - name: Play it with ${{ matrix.mod }}
-        run: |
-          set -o pipefail
+          set -uo pipefail
           python3 -m pip install --quiet --user pillow
-          python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" --pictures "$RUNNER_TEMP/pictures" \
-            --client "$RUNNER_TEMP/base/target/fast/horizon-client" --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-$MOD.txt"
+          # The kept game as built, put back after each mod.
+          for file in Cargo.toml Cargo.lock crates/horizon-game/Cargo.toml crates/horizon-game/src/lib.rs; do
+            mkdir -p "$RUNNER_TEMP/clean/$(dirname "$file")"
+            cp -p "$RUNNER_TEMP/base/$file" "$RUNNER_TEMP/clean/$file"
+          done
+          for mod in $PART_MODS; do
+            echo "::group::$mod"
+            bash tools/older_mod_try.sh "$mod"
+            echo "::endgroup::"
+          done
+          {
+            echo "### Part ${{ matrix.part }}"
+            echo '```'
+            cat "$RUNNER_TEMP/results.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: route-play-${{ matrix.mod }}
+          name: route-play-${{ matrix.part }}
           path: |
-            ${{ runner.temp }}/smoke-*.txt
-            ${{ runner.temp }}/pictures/
+            ${{ runner.temp }}/results.txt
             ${{ runner.temp }}/prepared/slots.txt
-            ${{ runner.temp }}/mod-build.log
-            ${{ runner.temp }}/patch/plan.json
+            ${{ runner.temp }}/try/*/*.log
+            ${{ runner.temp }}/try/*/smoke.txt
+            ${{ runner.temp }}/try/*/patch/plan.json
+            ${{ runner.temp }}/try/*/pictures/
           retention-days: 7
           if-no-files-found: ignore
