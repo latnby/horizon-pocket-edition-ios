@@ -58,6 +58,13 @@ if ! python3 tools/older_mod_wire.py "$base" "$work/patch" crates/horizon-game a
   restore
   exit 0
 fi
+# ONLY_PATCHES=1 (native-route-play's `patches` job): the patches made, applied and wired, with
+# no game built, so a refusal shows minutes into a run.
+if [ "${ONLY_PATCHES:-}" = 1 ]; then
+  said "patches made, applied and wired"
+  restore
+  exit 0
+fi
 ( cd "$base" && cargo metadata --format-version 1 --offline > /dev/null 2>&1 )
 if diff "$RUNNER_TEMP/clean/Cargo.lock" "$base/Cargo.lock" | grep -q '^<'; then
   said "CHANGES THE GAME'S PACKAGES in Cargo.lock: $(diff "$RUNNER_TEMP/clean/Cargo.lock" "$base/Cargo.lock" | grep '^<' | head -n 4 | tr '\n' ' ')"

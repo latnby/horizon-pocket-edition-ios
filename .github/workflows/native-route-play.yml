@@ -93,6 +93,91 @@ jobs:
           retention-days: 2
           compression-level: 0
 
+  # Every mod's patches made, applied and wired on the prepared game, nothing compiled: what the
+  # patch generator or horizon-mixins refuses shows here in about ten minutes, beside the parts
+  # that build and play.
+  patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what the tools need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev zstd
+          bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/starling-native
+          key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: The kept horizon-mixins, when the cache has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+          tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+          if [ ! -x "$tool" ]; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            test -n "$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            mkdir -p "$HOME/.cache"
+            tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+          fi
+          test -x "$tool"
+          echo "MIXINS=$tool" >> "$GITHUB_ENV"
+      - name: The tools
+        run: |
+          set -euo pipefail
+          cargo build --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen \
+            --bin horizon-stage --bin horizon-pe-patch --bin horizon-materialize --bin horizon-pe-widen 2>&1 | tail -n 3
+          echo "TOOLS=$RUNNER_TEMP/tools/release" >> "$GITHUB_ENV"
+      - name: The mods' bundles
+        run: |
+          set -euo pipefail
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          mkdir -p "$RUNNER_TEMP/all"
+          set -- $MODS
+          half=$(( ($# + 1) / 2 ))
+          for part in "${*:1:$half}" "${*:$((half + 1))}"; do
+            python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/part" $part > "$RUNNER_TEMP/fetch.txt" 2>&1 \
+              || { tail -n 20 "$RUNNER_TEMP/fetch.txt"; exit 1; }
+            cp -R "$RUNNER_TEMP/part/bundles/." "$RUNNER_TEMP/all/"
+          done
+      - name: The game prepared for older mods
+        run: |
+          set -euo pipefail
+          echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          python3 tools/older_mod_base.py . "$RUNNER_TEMP/base" "$RUNNER_TEMP/all" "$TOOLS" "$RUNNER_TEMP/prepared"
+          echo "HORIZON_PE_SLOTS=$RUNNER_TEMP/prepared/slots.txt" >> "$GITHUB_ENV"
+      - name: Every mod's patches
+        env:
+          ONLY_PATCHES: "1"
+        run: |
+          set -uo pipefail
+          for file in Cargo.toml Cargo.lock crates/horizon-game/Cargo.toml crates/horizon-game/src/lib.rs; do
+            mkdir -p "$RUNNER_TEMP/clean/$(dirname "$file")"
+            cp -p "$RUNNER_TEMP/base/$file" "$RUNNER_TEMP/clean/$file"
+          done
+          for mod in $MODS; do
+            bash tools/older_mod_try.sh "$mod" > /dev/null
+          done
+          { echo '### Patches'; echo '```'; cat "$RUNNER_TEMP/results.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          ! grep -vq ': patches made, applied and wired$' "$RUNNER_TEMP/results.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: route-patches
+          path: |
+            ${{ runner.temp }}/results.txt
+            ${{ runner.temp }}/try/*/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
   play:
     needs: prepare
     runs-on: ubuntu-latest
