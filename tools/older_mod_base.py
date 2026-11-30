@@ -238,7 +238,9 @@ def main():
     others.write_text(''.join(s + '\n' for s in sources), encoding='utf-8')
     print(run([str(tools / 'horizon-pe-widen'), str(skip), str(methods), str(targets_file), str(others),
                str(base / 'crates/horizon-client/src'),
-               str(base / 'crates/horizon-client-render/src')]).strip())
+               str(base / 'crates/horizon-client-render/src'),
+               # ViaHorizon's modules are in the protocol crate.
+               str(base / 'crates/horizon-protocol/src')]).strip())
     lib = base / 'crates/horizon-client/src/lib.rs'
     lines = lib.read_text(encoding='utf-8').split('\n')
     if lines.count(FORBID) != 1:

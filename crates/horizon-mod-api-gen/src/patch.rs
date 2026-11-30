@@ -1046,6 +1046,11 @@ pub fn generate(
         });
     }
     for module in &extras.modules {
+        // Horizon PE: a support module of a lower crate no row patches a function of
+        // (ViaHorizon's in horizon-protocol): its crate's files are read first.
+        if let Some(krate) = lower_crate_of(&module.file) {
+            source.load(&krate);
+        }
         match support_module(&source, module) {
             Ok((path, tokens)) => {
                 // Horizon PE: in the mirror of the crate the module's file is in (a lower
@@ -1561,6 +1566,18 @@ fn mirror(
         #(#children)*
         #(#copies)*
     })
+}
+
+/// Horizon PE: the library of the lower crate whose source file `file` is (`crates/<name>/src/`;
+/// horizon_client_lib for crates/horizon-client/src outside the game module), None for the game
+/// crate's own.
+fn lower_crate_of(file: &str) -> Option<String> {
+    if let Some(rest) = file.strip_prefix("crates/horizon-client/src/") {
+        let game = rest == "lib.rs" || rest == "game.rs" || rest.starts_with("game/");
+        return (!game).then(|| "horizon_client_lib".to_owned());
+    }
+    let name = file.strip_prefix("crates/")?.split_once("/src/")?.0;
+    Some(name.replace('-', "_"))
 }
 
 /// The module path whose file is `file`, and the support module's tokens.
