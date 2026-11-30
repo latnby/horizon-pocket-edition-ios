@@ -155,25 +155,6 @@
    ]
   },
   {
-   "id": "connected_textures",
-   "kind": "native-mod",
-   "name": "ContinuityHorizon",
-   "source": "https://github.com/tariksabanuz/ContinuityHorizon",
-   "versions": [
-    {
-     "version": "0.1.7",
-     "published": "2026-11-09",
-     "game": "26.3",
-     "file": {
-      "name": "connected_textures-0.1.7.hnmod",
-      "url": "https://github.com/tariksabanuz/ContinuityHorizon/releases/download/v1.8/connected_textures-0.1.7.hnmod",
-      "size": 13022,
-      "sha256": "47fd568c4e2969122da80550efd9305b527484168541a6bbea44e1fdff16cab1"
-     }
-    }
-   ]
-  },
-  {
    "id": "cpm",
    "kind": "native-mod",
    "name": "CustomPlayerModels-Horizon",
