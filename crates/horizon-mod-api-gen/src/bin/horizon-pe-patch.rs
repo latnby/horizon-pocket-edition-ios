@@ -154,12 +154,22 @@ fn own_types(texts: &[String]) -> std::collections::BTreeSet<String> {
     types.0
 }
 
-/// The traits (`crate|path`) declared in the crate `krate`, by path.
+/// The traits (`crate|path`) code in the crate `krate` may import, by path: its own, and a crate's
+/// below it (the game crate is above horizon_client_lib, which is above horizon_client_render).
+/// A patch crate depends on the patch crates of the crates below its own; one above would make
+/// the two depend on each other.
 fn in_crate(traits: &[String], krate: &str) -> Vec<String> {
+    let rank = |c: &str| match c {
+        "horizon_client" => Some(2),
+        "horizon_client_lib" => Some(1),
+        "horizon_client_render" => Some(0),
+        _ => None,
+    };
+    let below = |c: &str| matches!((rank(c), rank(krate)), (Some(c), Some(k)) if c < k);
     traits
         .iter()
         .filter_map(|t| t.split_once('|'))
-        .filter(|(c, _)| *c == krate)
+        .filter(|(c, _)| *c == krate || below(c))
         .map(|(_, path)| path.to_owned())
         .collect()
 }
@@ -457,7 +467,7 @@ fn extras(
             });
         }
         // Each of the mod's modules may call the methods another of them adds, in its own crate
-        // (an import from another crate's patch would make the crates depend on each other).
+        // or a crate below it (`in_crate`).
         let all = traits.get(&m.id).cloned().unwrap_or_default();
         for mut module in modules {
             let here = crate_of(&module.file)?;
