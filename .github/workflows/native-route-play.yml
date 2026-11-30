@@ -40,7 +40,7 @@ env:
     invisible_frames jei killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud
     rmotd shulker_peek stuck veinminer waymap waypoints appleskin armor_status coords_hud
     dynamiclights enchantmenthints jade rightharvest smartf3 status_effect_hud treefall zoom
-    viahorizon
+   
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -192,7 +192,7 @@ jobs:
           - part: c
             mods: elytratrails fair_freecam fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles invisible_frames jei
           - part: d
-            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd stuck waypoints viahorizon
+            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd stuck waypoints
     env:
       PART_MODS: ${{ matrix.mods }}
     steps:
