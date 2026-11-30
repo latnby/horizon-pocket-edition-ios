@@ -211,7 +211,29 @@ fn module_of(file: &str) -> Result<String, String> {
     if matches!(rest, "lib" | "client_lib" | "main") {
         return Ok(String::new());
     }
-    Ok(rest.replace('/', "::"))
+    // A game area's folder (`game/entities`, its `.game-area` marker) is no module: its files
+    // are modules of `game` (`game/entities/text_displays.rs` is `game::text_displays`).
+    let mut parts: Vec<&str> = rest.split('/').collect();
+    let game = file.starts_with("crates/horizon-client/src/game/");
+    if game && parts.len() > 2 && AREAS.get().is_some_and(|areas| areas.contains(parts[1])) {
+        parts.remove(1);
+    }
+    Ok(parts.join("::"))
+}
+
+/// The game's area folders (crates/horizon-client/src/game/<area>/.game-area), from SOURCE.
+static AREAS: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
+
+fn read_areas(source: &Path) {
+    let game = source.join("crates/horizon-client/src/game");
+    let areas = fs::read_dir(&game)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join(".game-area").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    let _ = AREAS.set(areas);
 }
 
 /// `helper` with `use` of `traits` at the head of each function's body: a helper is compiled in
@@ -473,6 +495,7 @@ fn run(
     hooks: &Hooks,
     dirs: &[PathBuf],
 ) -> Result<(), String> {
+    read_areas(source);
     let mods = dirs.iter().map(|dir| read_mod(dir, hooks)).collect::<Result<Vec<_>, _>>()?;
     let path = data.join(functions::FILE);
     let index_text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
