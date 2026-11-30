@@ -393,8 +393,18 @@ def replant(p):
 
 
 def f8_server_finder(p):
-    """Serverify: F8 opens its server finder, a page of its own served on this device, and the
-    chat says where."""
+    """Serverify: its server finder is a page of its own served on this device (Horizon's hooks
+    have no screens). `/serverify web` opens it and the chat says where; so does its key, F8, on
+    any screen, the chat saying so while playing (its key.rs). The command first: it runs the same
+    page code without the key, so a key that does nothing is told apart from a page that won't
+    start."""
+    p.home()
+    before = p.chat(20)
+    p.command('serverify web')
+    time.sleep(1.5)
+    said = p.said_since(before)
+    p.note('/serverify web opens the server finder', any('Serverify' in line for line in said),
+           f'the chat said: {said}')
     p.home()
     before = p.chat(20)
     p.tap('f8', 1.5)

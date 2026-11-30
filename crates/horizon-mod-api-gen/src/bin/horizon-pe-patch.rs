@@ -463,7 +463,10 @@ fn extras(
                 file,
                 name,
                 text: source,
-                public: row.get("visibility").and_then(toml::Value::as_str) == Some("pub"),
+                // Public too where it declares extension traits: a copy in the crate above
+                // imports them from it (`in_crate`).
+                public: row.get("visibility").and_then(toml::Value::as_str) == Some("pub")
+                    || !added.is_empty(),
             });
         }
         // Each of the mod's modules may call the methods another of them adds, in its own crate
