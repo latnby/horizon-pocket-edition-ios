@@ -57,7 +57,9 @@ def play(game, seconds):
     game('mouse left up')
     game('mouse right down')
     time.sleep(0.3)
-    game('mouse right up')
+    # The click may have opened a screen (a container under the crosshair): the release is then
+    # the screen's, and refused here.
+    game('mouse right up', check=False)
     back_to_the_world(game)
     for key in ('e', 'esc'):
         game(f'key {key} tap', check=False)
