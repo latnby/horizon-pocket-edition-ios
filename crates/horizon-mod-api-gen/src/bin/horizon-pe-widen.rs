@@ -13,9 +13,11 @@
 //! a prelude name or a crate (SKIP, one name a line): made visible to a module that glob-imports
 //! its module, it would stand in front of the prelude's or the crate's. Nor what a `use` brings
 //! in by such a name or a `macro_rules!` macro's (a macro not exported can't be made public by a
-//! `use`): a `use` that brings in some of those and other names too is split in two, those kept
-//! as they were and the others made `pub` (a module under it may re-export them). Each file is
-//! edited in place, at the spans syn reports, so its text is otherwise unchanged.
+//! `use`), nor a glob (`pub use super::*` would re-export every name of the module above, a
+//! module of the same name as a function beside it too): a `use` that brings in some of those and
+//! other names too is split in two, those kept as they were and the others made `pub` (a module
+//! under it may re-export them). Each file is edited in place, at the spans syn reports, so its
+//! text is otherwise unchanged.
 //!
 //!     horizon-pe-widen SKIP DIR...
 use proc_macro2::{LineColumn, Span};
@@ -127,7 +129,7 @@ impl Widen<'_> {
 
 /// The part of a `use` tree whose names `held` says (`want` true) or does not say (`want` false)
 /// are held, or None when nothing of it is. A name is what the `use` brings in (`self`: the
-/// module before it) and, for a rename, the name it comes by too; a glob names nothing held.
+/// module before it) and, for a rename, the name it comes by too; a glob is held.
 fn split(
     tree: &syn::UseTree,
     last: Option<&syn::Ident>,
@@ -166,7 +168,7 @@ fn split(
             let is_held = held(&name(&r.ident)) || held(&r.rename.to_string());
             (is_held == want).then(|| tree.clone())
         }
-        syn::UseTree::Glob(_) => (!want).then(|| tree.clone()),
+        syn::UseTree::Glob(_) => want.then(|| tree.clone()),
     }
 }
 
