@@ -820,6 +820,15 @@ RETURNS_NOW = {
         (r"ControlFlow<Vec<Vertex>>", "ControlFlow<(Vec<Vertex>, Vec<(u32, i32)>)>"),
         (r"ControlFlow::Break\(Vec::new\(\)\)", "ControlFlow::Break((Vec::new(), Vec::new()))"),
     ),
+    # Horizon PE: a region boxed then, shared now (`Streaming::region`; ViaHorizon's older-version
+    # meshing): the boxed one it builds is shared as it is returned.
+    "region": (
+        (r"ControlFlow<Option<Box<Region>>>", "ControlFlow<Option<std::sync::Arc<Region>>>"),
+        (
+            r"ControlFlow::Break\((crate::vfp_render_compat::region\([^()]*\))\)",
+            r"ControlFlow::Break(\1.map(std::sync::Arc::from))",
+        ),
+    ),
 }
 
 

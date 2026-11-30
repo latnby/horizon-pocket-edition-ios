@@ -11,6 +11,9 @@ on:
     paths:
       - .github/workflows/viahorizon-play.yml
       - tools/viahorizon_servers.py
+      - packaging/android/native_mod_adapt.py
+      - packaging/ios/native_stage_cfg.py
+      - packaging/ios/native_stage.sh
   workflow_dispatch:
 permissions:
   contents: read
