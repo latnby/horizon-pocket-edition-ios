@@ -14,14 +14,23 @@
 //! its module, it would stand in front of the prelude's or the crate's. Nor what a `use` brings
 //! in by such a name or a `macro_rules!` macro's (a macro not exported can't be made public by a
 //! `use`), nor a glob (`pub use super::*` would re-export every name of the module above, a
-//! module of the same name as a function beside it too): a `use` that brings in some of those and
+//! module of the same name as a function beside it too), nor a name a `use` brings in that a
+//! module beside it is named (`mod event_loop` and `use loading_screen::event_loop`: the patch
+//! crates re-export the module by its path, which would bring the function too, and their copy
+//! of the `use` brings it again): a `use` that brings in some of those and
 //! other names too is split in two, those kept as they were and the others made `pub` (a module
 //! under it may re-export them). Each file is edited in place, at the spans syn reports, so its
 //! text is otherwise unchanged.
 //!
-//!     horizon-pe-widen SKIP DIR...
+//! And of the methods (an inherent `impl`'s functions), the ones METHODS names (the names the
+//! mods call, one a line) whose name is defined once only in all of the game's DIRs and the
+//! SOURCES (one folder a line: every package the game is compiled from, the standard library,
+//! the mods): a call picks among the methods of its name, so where there is no other, the call
+//! that picked this one picks it still. Where there is another, the method is left as it is.
+//!
+//!     horizon-pe-widen SKIP METHODS SOURCES DIR...
 use proc_macro2::{LineColumn, Span};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
 
@@ -35,6 +44,8 @@ enum Edit {
 struct Widen<'a> {
     macros: &'a BTreeSet<String>,
     skip: &'a BTreeSet<String>,
+    /// The methods' names to make pub: each defined once in every source.
+    methods: &'a BTreeSet<String>,
     edits: Vec<Edit>,
 }
 
@@ -72,6 +83,14 @@ impl Widen<'_> {
     }
 
     fn items(&mut self, items: &[syn::Item]) {
+        // The modules this one declares, by name.
+        let mods: BTreeSet<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Mod(m) => Some(m.ident.to_string()),
+                _ => None,
+            })
+            .collect();
         for item in items {
             match item {
                 syn::Item::Fn(f) => self.named(&f.sig.ident, &f.vis, f.sig.span()),
@@ -89,6 +108,15 @@ impl Widen<'_> {
                         .unwrap_or(t.trait_token.span);
                     self.named(&t.ident, &t.vis, next);
                 }
+                syn::Item::Impl(i) if i.trait_.is_none() => {
+                    for item in &i.items {
+                        if let syn::ImplItem::Fn(f) = item {
+                            if self.methods.contains(&f.sig.ident.to_string()) {
+                                self.vis(&f.vis, f.sig.span());
+                            }
+                        }
+                    }
+                }
                 syn::Item::Mod(m) => {
                     self.named(&m.ident, &m.vis, m.mod_token.span);
                     if let Some((_, inner)) = &m.content {
@@ -99,7 +127,7 @@ impl Widen<'_> {
                     if matches!(u.vis, syn::Visibility::Public(_)) {
                         continue;
                     }
-                    let held = |name: &str| self.held(name);
+                    let held = |name: &str| self.held(name) || mods.contains(name);
                     let kept = split(&u.tree, None, &held, true);
                     let opened = split(&u.tree, None, &held, false);
                     match (kept, opened) {
@@ -186,6 +214,49 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// How many times each of `names` follows `fn` in `text` (a definition, a trait's declaration).
+fn count_definitions(text: &str, names: &BTreeSet<String>, counts: &mut BTreeMap<String, usize>) {
+    let bytes = text.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut at = 0;
+    while let Some(found) = text[at..].find("fn") {
+        let start = at + found;
+        at = start + 2;
+        if start > 0 && ident(bytes[start - 1]) {
+            continue;
+        }
+        let mut i = at;
+        if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
+            continue;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let begin = i;
+        while i < bytes.len() && ident(bytes[i]) {
+            i += 1;
+        }
+        let name = &text[begin..i];
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        if names.contains(name) {
+            *counts.entry(name.to_owned()).or_default() += 1;
+        }
+    }
+}
+
+fn lines_of(path: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| {
+            eprintln!("horizon-pe-widen: {}: {e}", path.display());
+            std::process::exit(1);
+        })
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn offset(text: &str, lines: &[usize], at: LineColumn) -> usize {
     let start = lines[at.line - 1];
     text[start..]
@@ -196,25 +267,40 @@ fn offset(text: &str, lines: &[usize], at: LineColumn) -> usize {
 
 fn main() {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if args.len() < 2 {
-        eprintln!("usage: horizon-pe-widen SKIP DIR...");
+    if args.len() < 4 {
+        eprintln!("usage: horizon-pe-widen SKIP METHODS SOURCES DIR...");
         std::process::exit(2);
     }
-    let skip: BTreeSet<String> = std::fs::read_to_string(&args[0])
-        .unwrap_or_else(|e| {
-            eprintln!("horizon-pe-widen: {}: {e}", args[0].display());
-            std::process::exit(1);
-        })
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let dirs = &args[1..];
+    let skip = lines_of(&args[0]);
+    let wanted = lines_of(&args[1]);
+    let sources = lines_of(&args[2]);
+    let dirs = &args[3..];
     let mut all = Vec::new();
     for dir in dirs {
         files(dir, &mut all);
     }
+    // Each wanted name's definitions, in the DIRs and every source (a folder listed twice, or
+    // inside another, is read once).
+    let mut read = Vec::new();
+    for dir in dirs.iter().cloned().chain(sources.iter().map(PathBuf::from)) {
+        if !dir.is_dir() {
+            eprintln!("horizon-pe-widen: {} is not a folder", dir.display());
+            std::process::exit(1);
+        }
+        files(&dir, &mut read);
+    }
+    let read: BTreeSet<PathBuf> = read.into_iter().filter_map(|f| f.canonicalize().ok()).collect();
+    let mut counts = BTreeMap::new();
+    for file in &read {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            count_definitions(&text, &wanted, &mut counts);
+        }
+    }
+    let methods: BTreeSet<String> = counts
+        .iter()
+        .filter(|(_, n)| **n == 1)
+        .map(|(name, _)| name.clone())
+        .collect();
     let mut macros = BTreeSet::new();
     for file in &all {
         let text = std::fs::read_to_string(file).unwrap_or_default();
@@ -247,6 +333,7 @@ fn main() {
         let mut widen = Widen {
             macros: &macros,
             skip: &skip,
+            methods: &methods,
             edits: Vec::new(),
         };
         widen.items(&parsed.items);
@@ -286,5 +373,11 @@ fn main() {
         widened += spans.len();
         changed += 1;
     }
-    println!("horizon-pe-widen: {widened} visibilities made pub in {changed} files");
+    println!(
+        "horizon-pe-widen: {widened} visibilities made pub in {changed} files; of {} names the \
+         mods call, {} methods' are defined once ({} files read)",
+        wanted.len(),
+        methods.len(),
+        read.len()
+    );
 }

@@ -207,7 +207,30 @@ def main():
                for p in metadata['packages'] for d in p['dependencies']}
     skip = base.parent / 'widen-skip.txt'
     skip.write_text(''.join(c + '\n' for c in sorted(crates)), encoding='utf-8')
-    print(run([str(tools / 'horizon-pe-widen'), str(skip), str(base / 'crates/horizon-client/src'),
+    # The methods the mods may call, by name: what their code calls (`.name(`, `::name(`) or
+    # names as a path's end. One is made pub only where no other method of its name is in any
+    # source the game is compiled from or the mods are written in (horizon-pe-widen): there a
+    # call can't have picked another method, so it picks the same one after.
+    called = set()
+    for file in bundles.rglob('*.rs'):
+        text = file.read_text(encoding='utf-8', errors='replace')
+        called |= set(re.findall(r'\.\s*([a-z_][a-z0-9_]*)\s*(?:::\s*<|\()', text))
+        called |= set(re.findall(r'::\s*([a-z_][a-z0-9_]*)\b', text))
+    methods = base.parent / 'widen-methods.txt'
+    methods.write_text(''.join(m + '\n' for m in sorted(called)), encoding='utf-8')
+    # Every package's source (the game's crates and each dependency, as cargo metadata lists
+    # them), the standard library's and the mods'.
+    run(['rustup', 'component', 'add', 'rust-src'], cwd=base)
+    sysroot = Path(run(['rustc', '--print', 'sysroot'], cwd=base).strip())
+    library = sysroot / 'lib/rustlib/src/rust/library'
+    if not library.is_dir():
+        fail(f'no standard library source at {library}')
+    sources = sorted({str(Path(p['manifest_path']).parent) for p in metadata['packages']})
+    sources += [str(library), str(bundles)]
+    others = base.parent / 'widen-sources.txt'
+    others.write_text(''.join(s + '\n' for s in sources), encoding='utf-8')
+    print(run([str(tools / 'horizon-pe-widen'), str(skip), str(methods), str(others),
+               str(base / 'crates/horizon-client/src'),
                str(base / 'crates/horizon-client-render/src')]).strip())
     lib = base / 'crates/horizon-client/src/lib.rs'
     lines = lib.read_text(encoding='utf-8').split('\n')
