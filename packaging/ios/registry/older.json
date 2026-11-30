@@ -725,25 +725,6 @@
    ]
   },
   {
-   "id": "serverify",
-   "kind": "native-mod",
-   "name": "Serverify",
-   "source": "https://github.com/Louchatfroff/serverify",
-   "versions": [
-    {
-     "version": "0.1.0",
-     "published": "2026-10-30",
-     "game": "26.3",
-     "file": {
-      "name": "serverify-0.1.0.hnmod",
-      "url": "https://github.com/Louchatfroff/serverify/releases/download/horizon-v0.1.0/serverify-0.1.0.hnmod",
-      "size": 22867,
-      "sha256": "f9ad0777f8fc7ea532f799da8a9eb72df2348c8d6bb5dc104f81b6ab47209501"
-     }
-    }
-   ]
-  },
-  {
    "id": "shulker_peek",
    "kind": "native-mod",
    "name": "ShulkerPeek",
