@@ -1,17 +1,21 @@
-//! Horizon PE: every item, inherent method and named field of the given source folders `pub`, in
-//! a copy of the source kept for older-format mods (tools/older_mod_base.py).
+//! Horizon PE: every item a module declares `pub`, in the given source folders of a copy of the
+//! source kept for older-format mods (tools/older_mod_base.py).
 //!
 //! A mod's patched functions are compiled in crates of their own, which mirror the game's modules
 //! (`horizon_mod_api_gen::patch`) and so name the game's items from outside the crate. Horizon's
 //! staging pass makes reachable what its list names, in the game crate; the older mods name more,
-//! and in the crates below it too. Visibility only: what is compiled is the same.
+//! and in the crates below it too.
 //!
-//! Left as they are: a trait's items and a trait's impl (no visibility there), what a function
-//! body declares, a `use` that names a `macro_rules!` macro (a macro not exported can't be made
-//! public by a `use`), and macros. Each file is edited in place, at the spans syn reports, so its
-//! text is otherwise unchanged.
+//! Only what can't change what the game does: a module's own items (functions, types,
+//! constants, statics, traits, modules, its `use`s). Never a method or a field: one made visible
+//! where it was not can take a call or a field access another resolved to before (a trait's
+//! method, a field behind a `Deref`), and the game would do something else. Nor an item named as
+//! a prelude name or a crate (SKIP, one name a line): made visible to a module that glob-imports
+//! its module, it would stand in front of the prelude's or the crate's. Nor a `use` that names a
+//! `macro_rules!` macro (a macro not exported can't be made public by a `use`). Each file is
+//! edited in place, at the spans syn reports, so its text is otherwise unchanged.
 //!
-//!     horizon-pe-widen DIR...
+//!     horizon-pe-widen SKIP DIR...
 use proc_macro2::{LineColumn, Span};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,10 +28,27 @@ enum Edit {
 
 struct Widen<'a> {
     macros: &'a BTreeSet<String>,
+    skip: &'a BTreeSet<String>,
     edits: Vec<Edit>,
 }
 
+/// The std prelude's names (2021 and 2024): an item of one of these names stays as it is.
+const PRELUDE: &[&str] = &[
+    "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "String", "Box", "ToString",
+    "ToOwned", "Clone", "Copy", "Send", "Sync", "Sized", "Unpin", "Default", "Drop", "Eq",
+    "PartialEq", "Ord", "PartialOrd", "Fn", "FnMut", "FnOnce", "Iterator", "IntoIterator",
+    "DoubleEndedIterator", "ExactSizeIterator", "Extend", "From", "Into", "TryFrom", "TryInto",
+    "AsRef", "AsMut", "FromIterator", "drop", "Future", "IntoFuture",
+];
+
 impl Widen<'_> {
+    fn named(&mut self, name: &syn::Ident, vis: &syn::Visibility, next: Span) {
+        let name = name.to_string();
+        if !PRELUDE.contains(&name.as_str()) && !self.skip.contains(&name) {
+            self.vis(vis, next);
+        }
+    }
+
     fn vis(&mut self, vis: &syn::Visibility, next: Span) {
         match vis {
             syn::Visibility::Public(_) => {}
@@ -39,54 +60,26 @@ impl Widen<'_> {
         }
     }
 
-    fn fields(&mut self, fields: &syn::Fields) {
-        match fields {
-            syn::Fields::Named(named) => {
-                for field in &named.named {
-                    if let Some(ident) = &field.ident {
-                        self.vis(&field.vis, ident.span());
-                    }
-                }
-            }
-            syn::Fields::Unnamed(unnamed) => {
-                for field in &unnamed.unnamed {
-                    self.vis(&field.vis, field.ty.span());
-                }
-            }
-            syn::Fields::Unit => {}
-        }
-    }
-
     fn items(&mut self, items: &[syn::Item]) {
         for item in items {
             match item {
-                syn::Item::Fn(f) => self.vis(&f.vis, f.sig.span()),
-                syn::Item::Struct(s) => {
-                    self.vis(&s.vis, s.struct_token.span);
-                    self.fields(&s.fields);
-                }
-                syn::Item::Union(u) => {
-                    self.vis(&u.vis, u.union_token.span);
-                    for field in &u.fields.named {
-                        if let Some(ident) = &field.ident {
-                            self.vis(&field.vis, ident.span());
-                        }
-                    }
-                }
-                syn::Item::Enum(e) => self.vis(&e.vis, e.enum_token.span),
-                syn::Item::Const(c) => self.vis(&c.vis, c.const_token.span),
-                syn::Item::Static(s) => self.vis(&s.vis, s.static_token.span),
-                syn::Item::Type(t) => self.vis(&t.vis, t.type_token.span),
+                syn::Item::Fn(f) => self.named(&f.sig.ident, &f.vis, f.sig.span()),
+                syn::Item::Struct(s) => self.named(&s.ident, &s.vis, s.struct_token.span),
+                syn::Item::Union(u) => self.named(&u.ident, &u.vis, u.union_token.span),
+                syn::Item::Enum(e) => self.named(&e.ident, &e.vis, e.enum_token.span),
+                syn::Item::Const(c) => self.named(&c.ident, &c.vis, c.const_token.span),
+                syn::Item::Static(s) => self.named(&s.ident, &s.vis, s.static_token.span),
+                syn::Item::Type(t) => self.named(&t.ident, &t.vis, t.type_token.span),
                 syn::Item::Trait(t) => {
                     let next = t
                         .unsafety
                         .map(|u| u.span)
                         .or(t.auto_token.map(|a| a.span))
                         .unwrap_or(t.trait_token.span);
-                    self.vis(&t.vis, next);
+                    self.named(&t.ident, &t.vis, next);
                 }
                 syn::Item::Mod(m) => {
-                    self.vis(&m.vis, m.mod_token.span);
+                    self.named(&m.ident, &m.vis, m.mod_token.span);
                     if let Some((_, inner)) = &m.content {
                         self.items(inner);
                     }
@@ -94,21 +87,13 @@ impl Widen<'_> {
                 syn::Item::Use(u) => {
                     let mut names = Vec::new();
                     names_of(&u.tree, &mut names);
-                    if !names.iter().any(|n| self.macros.contains(n)) {
+                    let blocked = names.iter().any(|n| {
+                        self.macros.contains(n)
+                            || self.skip.contains(n)
+                            || PRELUDE.contains(&n.as_str())
+                    });
+                    if !blocked {
                         self.vis(&u.vis, u.use_token.span);
-                    }
-                }
-                syn::Item::Impl(i) if i.trait_.is_none() => {
-                    for member in &i.items {
-                        match member {
-                            syn::ImplItem::Fn(f) if f.defaultness.is_none() => {
-                                self.vis(&f.vis, f.sig.span())
-                            }
-                            syn::ImplItem::Const(c) if c.defaultness.is_none() => {
-                                self.vis(&c.vis, c.const_token.span)
-                            }
-                            _ => {}
-                        }
                     }
                 }
                 _ => {}
@@ -153,13 +138,24 @@ fn offset(text: &str, lines: &[usize], at: LineColumn) -> usize {
 }
 
 fn main() {
-    let dirs: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if dirs.is_empty() {
-        eprintln!("usage: horizon-pe-widen DIR...");
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if args.len() < 2 {
+        eprintln!("usage: horizon-pe-widen SKIP DIR...");
         std::process::exit(2);
     }
+    let skip: BTreeSet<String> = std::fs::read_to_string(&args[0])
+        .unwrap_or_else(|e| {
+            eprintln!("horizon-pe-widen: {}: {e}", args[0].display());
+            std::process::exit(1);
+        })
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let dirs = &args[1..];
     let mut all = Vec::new();
-    for dir in &dirs {
+    for dir in dirs {
         files(dir, &mut all);
     }
     let mut macros = BTreeSet::new();
@@ -193,6 +189,7 @@ fn main() {
         };
         let mut widen = Widen {
             macros: &macros,
+            skip: &skip,
             edits: Vec::new(),
         };
         widen.items(&parsed.items);

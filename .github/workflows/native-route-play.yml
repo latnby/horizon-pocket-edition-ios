@@ -175,7 +175,10 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/base"
           began=$SECONDS
-          HORIZON_GAME_BUILD_ID=$COMMIT cargo build --profile fast -p horizon-game --bin horizon-client 2>&1 | tail -n 20
+          if ! HORIZON_GAME_BUILD_ID=$COMMIT cargo build --profile fast -p horizon-game --bin horizon-client > "$RUNNER_TEMP/base-build.log" 2>&1; then
+            grep -E '^(error|warning: unused)' -A 14 "$RUNNER_TEMP/base-build.log" | head -n 160
+            exit 1
+          fi
           echo "::notice::the prepared game: built in $((SECONDS - began)) s"
       - name: Each mod of this part, as a build with it does, then played
         run: |

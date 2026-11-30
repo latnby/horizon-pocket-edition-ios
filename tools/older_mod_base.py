@@ -196,7 +196,15 @@ def main():
     print(widen_thread_locals(base), 'thread-local statics made pub')
     # Every item of the crates a mod's patched function may be in, public: the copies are
     # compiled in crates of their own, which name the game's items from outside.
-    print(run([str(tools / 'horizon-pe-widen'), str(base / 'crates/horizon-client/src'),
+    # The crates the game depends on, by the names its code may write them: an item of one of
+    # those names stays as it is (a glob import would put it in front of the crate).
+    metadata = json.loads(run(['cargo', 'metadata', '--format-version', '1', '--offline'], cwd=base))
+    crates = {t['name'].replace('-', '_') for p in metadata['packages'] for t in p['targets']}
+    crates |= {(d.get('rename') or d['name']).replace('-', '_')
+               for p in metadata['packages'] for d in p['dependencies']}
+    skip = base.parent / 'widen-skip.txt'
+    skip.write_text(''.join(c + '\n' for c in sorted(crates)), encoding='utf-8')
+    print(run([str(tools / 'horizon-pe-widen'), str(skip), str(base / 'crates/horizon-client/src'),
                str(base / 'crates/horizon-client-render/src')]).strip())
     lib = base / 'crates/horizon-client/src/lib.rs'
     lines = lib.read_text(encoding='utf-8').split('\n')
