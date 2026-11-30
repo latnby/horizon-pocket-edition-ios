@@ -529,6 +529,11 @@ def relocate(target, tree):
         here = lambda m: name in tree[m].functions
     if module in tree and here(module):
         return target
+    # Horizon PE: a crate the tree has no module of (horizon_protocol: the tree walks CRATES) was
+    # not looked in, so a target there is not known to have moved: ViaHorizon's
+    # `horizon_protocol::connection::<Stream as Read>::read` went to the control socket's Stream.
+    if not any(m.split("::")[0] == module.split("::")[0] for m in tree):
+        return target
     found = [m for m in tree if here(m)]
     if not found:
         return target

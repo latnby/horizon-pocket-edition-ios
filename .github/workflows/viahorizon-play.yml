@@ -178,6 +178,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          if [ ! -x target/fast/horizon-client ]; then
+            echo "::error::no game was built with ViaHorizon: no server was joined"
+            exit 1
+          fi
           python3 tools/viahorizon_servers.py --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" --work "$RUNNER_TEMP/servers" 1.8.9 1.12.2 1.16.5 1.20.4 1.21.1 26.3 2>&1 | tee "$RUNNER_TEMP/servers.txt"
           code=$?
           { echo '### ViaHorizon on older servers'; echo '```'; grep -E '^[0-9][^ ]*: |versions passed' "$RUNNER_TEMP/servers.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
