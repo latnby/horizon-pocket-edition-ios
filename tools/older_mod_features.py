@@ -375,6 +375,9 @@ def replant(p):
     x, y, z = p.at
     p.command('gamemode survival')
     p.command('clear @s')
+    # It sows from the inventory, with the hand empty: seeds above the hotbar.
+    p.command('item replace entity @s inventory.0 with minecraft:wheat_seeds 4')
+    p.say('hotbar 1')
     p.command(f'setblock {x} {y - 1} {z + 2} minecraft:farmland')
     p.command(f'setblock {x} {y} {z + 2} minecraft:wheat[age=7]')
     p.home(0, 45)
@@ -387,6 +390,17 @@ def replant(p):
     p.command(f'setblock {x} {y - 1} {z + 2} minecraft:stone')
     p.command('kill @e[type=minecraft:item]')
     p.command('gamemode creative')
+
+
+def f8_server_finder(p):
+    """Serverify: F8 opens its server finder, a page of its own served on this device, and the
+    chat says where."""
+    p.home()
+    before = p.chat(20)
+    p.tap('f8', 1.5)
+    said = p.said_since(before)
+    p.note('F8 opens the server finder', any('Serverify' in line for line in said), f'the chat said: {said}')
+    p.close_screens()
 
 
 def fell(p):
@@ -896,7 +910,7 @@ FEATURES = {
     'lookat': [looked_at],
     'mod_menu': [lambda p: options_pictures(p, '')],
     'resourcify': [lambda p: options_pictures(p, 'packs')],
-    'serverify': [lambda p: p.key_opens_a_screen('F8 opens the server finder', 'f8'), menus],
+    'serverify': [lambda p: f8_server_finder(p), menus],
     'connected_textures': [lambda p: (p.home(20, 0), p.pictures_of('glass joins its neighbours', 'glass-wall'))],
     'distant_horizons': [far_terrain],
     'elytratrails': [elytra],

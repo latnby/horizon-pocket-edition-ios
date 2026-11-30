@@ -102,7 +102,7 @@ jobs:
           - part: a
             mods: biomecompass jade shulker_peek waymap connected_textures
           - part: b
-            mods: ayynoxs_map_pack rmotd chat_animation mod_menu horizon_physics fence_perch
+            mods: ayynoxs_map_pack rmotd chat_animation mod_menu horizon_physics fence_perch rightharvest serverify
     env:
       PART_MODS: ${{ matrix.mods }}
     steps:
