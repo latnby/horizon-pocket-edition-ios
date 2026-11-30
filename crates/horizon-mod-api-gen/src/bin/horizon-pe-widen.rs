@@ -11,8 +11,10 @@
 //! where it was not can take a call or a field access another resolved to before (a trait's
 //! method, a field behind a `Deref`), and the game would do something else. Nor an item named as
 //! a prelude name or a crate (SKIP, one name a line): made visible to a module that glob-imports
-//! its module, it would stand in front of the prelude's or the crate's. Nor a `use` that names a
-//! `macro_rules!` macro (a macro not exported can't be made public by a `use`). Each file is
+//! its module, it would stand in front of the prelude's or the crate's. Nor what a `use` brings
+//! in by such a name or a `macro_rules!` macro's (a macro not exported can't be made public by a
+//! `use`): a `use` that brings in some of those and other names too is split in two, those kept
+//! as they were and the others made `pub` (a module under it may re-export them). Each file is
 //! edited in place, at the spans syn reports, so its text is otherwise unchanged.
 //!
 //!     horizon-pe-widen SKIP DIR...
@@ -24,6 +26,8 @@ use syn::spanned::Spanned;
 enum Edit {
     Insert(LineColumn),
     Replace(LineColumn, LineColumn),
+    /// The text from the first place to the second, replaced by this.
+    Text(LineColumn, LineColumn, String),
 }
 
 struct Widen<'a> {
@@ -42,6 +46,11 @@ const PRELUDE: &[&str] = &[
 ];
 
 impl Widen<'_> {
+    /// A name left as it is: the prelude's, a crate's or a `macro_rules!` macro's.
+    fn held(&self, name: &str) -> bool {
+        PRELUDE.contains(&name) || self.skip.contains(name) || self.macros.contains(name)
+    }
+
     fn named(&mut self, name: &syn::Ident, vis: &syn::Visibility, next: Span) {
         let name = name.to_string();
         if !PRELUDE.contains(&name.as_str()) && !self.skip.contains(&name) {
@@ -85,15 +94,29 @@ impl Widen<'_> {
                     }
                 }
                 syn::Item::Use(u) => {
-                    let mut names = Vec::new();
-                    names_of(&u.tree, &mut names);
-                    let blocked = names.iter().any(|n| {
-                        self.macros.contains(n)
-                            || self.skip.contains(n)
-                            || PRELUDE.contains(&n.as_str())
-                    });
-                    if !blocked {
-                        self.vis(&u.vis, u.use_token.span);
+                    if matches!(u.vis, syn::Visibility::Public(_)) {
+                        continue;
+                    }
+                    let held = |name: &str| self.held(name);
+                    let kept = split(&u.tree, None, &held, true);
+                    let opened = split(&u.tree, None, &held, false);
+                    match (kept, opened) {
+                        (None, Some(_)) => self.vis(&u.vis, u.use_token.span),
+                        (Some(kept), Some(opened)) => {
+                            use quote::quote;
+                            let (attrs, vis, colon) = (&u.attrs, &u.vis, &u.leading_colon);
+                            let text = quote!(
+                                #vis use #colon #kept;
+                                #(#attrs)* pub use #colon #opened;
+                            )
+                            .to_string();
+                            let from = match &u.vis {
+                                syn::Visibility::Restricted(r) => r.pub_token.span.start(),
+                                _ => u.use_token.span.start(),
+                            };
+                            self.edits.push(Edit::Text(from, u.semi_token.span.end(), text));
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -102,16 +125,48 @@ impl Widen<'_> {
     }
 }
 
-fn names_of(tree: &syn::UseTree, out: &mut Vec<String>) {
-    match tree {
-        syn::UseTree::Path(p) => names_of(&p.tree, out),
-        syn::UseTree::Name(n) => out.push(n.ident.to_string()),
-        syn::UseTree::Rename(r) => {
-            out.push(r.ident.to_string());
-            out.push(r.rename.to_string());
+/// The part of a `use` tree whose names `held` says (`want` true) or does not say (`want` false)
+/// are held, or None when nothing of it is. A name is what the `use` brings in (`self`: the
+/// module before it) and, for a rename, the name it comes by too; a glob names nothing held.
+fn split(
+    tree: &syn::UseTree,
+    last: Option<&syn::Ident>,
+    held: &dyn Fn(&str) -> bool,
+    want: bool,
+) -> Option<syn::UseTree> {
+    let name = |ident: &syn::Ident| {
+        if ident == "self" {
+            last.map(|l| l.to_string()).unwrap_or_default()
+        } else {
+            ident.to_string()
         }
-        syn::UseTree::Glob(_) => {}
-        syn::UseTree::Group(g) => g.items.iter().for_each(|t| names_of(t, out)),
+    };
+    match tree {
+        syn::UseTree::Path(p) => split(&p.tree, Some(&p.ident), held, want).map(|t| {
+            syn::UseTree::Path(syn::UsePath {
+                tree: Box::new(t),
+                ..p.clone()
+            })
+        }),
+        syn::UseTree::Group(g) => {
+            let items: syn::punctuated::Punctuated<syn::UseTree, syn::Token![,]> = g
+                .items
+                .iter()
+                .filter_map(|t| split(t, last, held, want))
+                .collect();
+            (!items.is_empty()).then(|| {
+                syn::UseTree::Group(syn::UseGroup {
+                    brace_token: g.brace_token,
+                    items,
+                })
+            })
+        }
+        syn::UseTree::Name(n) => (held(&name(&n.ident)) == want).then(|| tree.clone()),
+        syn::UseTree::Rename(r) => {
+            let is_held = held(&name(&r.ident)) || held(&r.rename.to_string());
+            (is_held == want).then(|| tree.clone())
+        }
+        syn::UseTree::Glob(_) => (!want).then(|| tree.clone()),
     }
 }
 
@@ -210,6 +265,11 @@ fn main() {
                 Edit::Replace(from, to) => {
                     (offset(&text, &lines, *from), offset(&text, &lines, *to), "pub")
                 }
+                Edit::Text(from, to, with) => (
+                    offset(&text, &lines, *from),
+                    offset(&text, &lines, *to),
+                    with.as_str(),
+                ),
             })
             .collect();
         spans.sort_by(|a, b| b.0.cmp(&a.0));

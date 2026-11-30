@@ -199,7 +199,10 @@ def main():
     # The crates the game depends on, by the names its code may write them: an item of one of
     # those names stays as it is (a glob import would put it in front of the crate).
     metadata = json.loads(run(['cargo', 'metadata', '--format-version', '1', '--offline'], cwd=base))
-    crates = {t['name'].replace('-', '_') for p in metadata['packages'] for t in p['targets']}
+    # Libraries only: a test, bench, example or binary target is no crate code can name.
+    libs = {'lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro'}
+    crates = {t['name'].replace('-', '_') for p in metadata['packages'] for t in p['targets']
+              if libs & set(t['kind'])}
     crates |= {(d.get('rename') or d['name']).replace('-', '_')
                for p in metadata['packages'] for d in p['dependencies']}
     skip = base.parent / 'widen-skip.txt'
