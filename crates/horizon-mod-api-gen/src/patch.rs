@@ -1499,10 +1499,27 @@ fn mirror(
     let root = !path.contains("::");
     let only_public =
         root || (path.split("::").next() != Some("horizon_client") && tree.copies.is_empty());
-    let explicit = defined(&items)
+    let explicit: Vec<_> = defined(&items)
         .into_iter()
         .filter(|(ident, _)| !reserved.contains(&ident.to_string()))
         .filter(|(ident, _)| !only_public || public.contains(&ident.to_string()))
+        .collect();
+    // Horizon PE: one `use` a name. It brings what the name is in every namespace (`pub mod
+    // render` and `pub fn render` of horizon_client_lib::mobs), and a second of the name would be
+    // defined twice (E0252); one under no `cfg` stands for the others.
+    let unconditional: BTreeSet<String> = explicit
+        .iter()
+        .filter(|(_, cfg)| cfg.is_empty())
+        .map(|(ident, _)| ident.to_string())
+        .collect();
+    let mut seen = BTreeSet::new();
+    let explicit = explicit
+        .into_iter()
+        .filter(|(ident, cfg)| cfg.is_empty() || !unconditional.contains(&ident.to_string()))
+        .filter(|(ident, cfg)| {
+            let cfg: Vec<String> = cfg.iter().map(|a| a.to_token_stream().to_string()).collect();
+            seen.insert((ident.to_string(), cfg))
+        })
         .map(|(ident, cfg)| quote!(#(#cfg)* pub use #original::#ident;));
     let uses = uses(&items).into_iter().filter(|item| {
         // A `use` naming a child mirror or a copy would collide with it.

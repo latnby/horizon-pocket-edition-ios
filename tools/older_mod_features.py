@@ -901,7 +901,8 @@ FEATURES = {
     'waypoints': [waypoints],
     'waymap': [lambda p: maps(p, ['m', 'n', 'b'])],
     'atlas': [lambda p: maps(p, ['m', 'u', 'y'], wait=6.0), lambda p: p.command_answers('/atlas help answers', 'atlas help')],
-    'ayynoxs_map_pack': [lambda p: maps(p, ['m', 'b', 'i'])],
+    # m: the world map; b: a new waypoint; i: the minimap zooms in (no screen).
+    'ayynoxs_map_pack': [lambda p: maps(p, ['m', 'b']), lambda p: p.key_changes_the_picture('the key i zooms the minimap in', 'i')],
     'jei': [lambda p: inventory_pictures(p, 'the item list beside the inventory', ['minecraft:iron_ingot 3'])],
     'rarity_borders': [lambda p: inventory_pictures(
         p, 'borders by rarity', ['minecraft:enchanted_golden_apple', 'minecraft:nether_star', 'minecraft:golden_apple', 'minecraft:stone'])],

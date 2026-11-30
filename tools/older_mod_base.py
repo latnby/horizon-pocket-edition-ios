@@ -207,10 +207,17 @@ def main():
                for p in metadata['packages'] for d in p['dependencies']}
     skip = base.parent / 'widen-skip.txt'
     skip.write_text(''.join(c + '\n' for c in sorted(crates)), encoding='utf-8')
-    # The methods the mods may call, by name: what their code calls (`.name(`, `::name(`) or
-    # names as a path's end. One is made pub only where no other method of its name is in any
-    # source the game is compiled from or the mods are written in (horizon-pe-widen): there a
-    # call can't have picked another method, so it picks the same one after.
+    # The methods a patched copy may call: what the mods' code calls (`.name(`, `::name(`) or
+    # names as a path's end, and what the patched functions' bodies call (horizon-pe-widen reads
+    # them, TARGETS). One is made pub only where no trait declares a method of its name and its
+    # type dereferences to no other: there no call that compiled can pick another after.
+    hooks_now = base / 'native-hooks.json'
+    if not hooks_now.is_file():
+        fail('horizon-materialize wrote no native-hooks.json')
+    slots = run([sys.executable, str(checkout / 'tools/older_mod_slots.py'), str(hooks_now), str(bundles)])
+    targets = [l for l in slots.splitlines() if not l.startswith(('older_mod_slots', '  ')) and l.strip()]
+    targets_file = base.parent / 'widen-targets.txt'
+    targets_file.write_text(''.join(t + '\n' for t in targets), encoding='utf-8')
     called = set()
     for file in bundles.rglob('*.rs'):
         text = file.read_text(encoding='utf-8', errors='replace')
@@ -229,7 +236,7 @@ def main():
     sources += [str(library), str(bundles)]
     others = base.parent / 'widen-sources.txt'
     others.write_text(''.join(s + '\n' for s in sources), encoding='utf-8')
-    print(run([str(tools / 'horizon-pe-widen'), str(skip), str(methods), str(others),
+    print(run([str(tools / 'horizon-pe-widen'), str(skip), str(methods), str(targets_file), str(others),
                str(base / 'crates/horizon-client/src'),
                str(base / 'crates/horizon-client-render/src')]).strip())
     lib = base / 'crates/horizon-client/src/lib.rs'
@@ -243,8 +250,6 @@ def main():
     if not hooks.is_file():
         fail('horizon-materialize wrote no native-hooks.json')
     shutil.move(str(hooks), out / 'native-hooks.json')
-    slots = run([sys.executable, str(checkout / 'tools/older_mod_slots.py'), str(out / 'native-hooks.json'), str(bundles)])
-    targets = [l for l in slots.splitlines() if not l.startswith(('older_mod_slots', '  ')) and l.strip()]
     (out / 'slots.txt').write_text(''.join(t + '\n' for t in targets), encoding='utf-8')
     print(f'{len(targets)} functions the mods patch')
     lower = mark_lower_targets(base, targets)
