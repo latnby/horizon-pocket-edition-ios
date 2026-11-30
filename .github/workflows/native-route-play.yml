@@ -36,7 +36,7 @@ env:
   CARGO_PROFILE_FAST_DEBUG: "0"
   MODS: >-
     atlas ayynoxs_map_pack classic_zoom distant_horizons elytratrails
-    fair_freecam fullbright_horizon fullbright_nofog held_item_info horizon_physics
+    fair_freecam fullbright_horizon fullbright_nofog held_item_info
     inventory_profiles invisible_frames jei killc light_overlay lookat rarity_borders resourcify
     rider_hud rmotd shulker_peek stuck veinminer waymap waypoints appleskin armor_status
     coords_hud dynamiclights enchantmenthints jade rightharvest smartf3 status_effect_hud
