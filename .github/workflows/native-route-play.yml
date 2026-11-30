@@ -23,6 +23,8 @@ on:
       - tools/viahorizon_servers.py
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-patch.rs
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-widen.rs
+      - crates/horizon-mod-api-gen/src/patch.rs
+      - crates/horizon-mod-api-gen/src/pe_slots.rs
 permissions:
   contents: read
   actions: read
