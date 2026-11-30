@@ -72,6 +72,7 @@ took=$((SECONDS - began))
 compiled=$(grep -E '^ +Compiling ' "$work/build.log" | awk '{print $2}' | tr '\n' ' ')
 if [ "$code" != 0 ]; then
   said "DID NOT COMPILE after ${took}s: $(grep -E '^error' -A 3 "$work/build.log" | head -n 12 | tr '\n' ' ' | cut -c1-900)"
+  cp -R "$base/native-patches" "$work/patch-src"
   restore
   exit 0
 fi

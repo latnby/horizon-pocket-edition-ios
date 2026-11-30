@@ -95,10 +95,25 @@ def main():
         if not lib.is_file():
             fail(f'{lib} is missing')
         text = lib.read_text(encoding='utf-8')
+        # The mods' own modules are in the patch crates, not where the mods' code names them
+        # (`horizon_client::extras_hud::waymap_minimap`): that code names them where they are.
+        for module in plan.get('modules', []):
+            crates = [module['crate']] + (['horizon_client'] if module['crate'] == 'horizon_client_lib' else [])
+            parts = ([module['path']] if module['path'] else []) + [module['name']]
+            tail = r'\s*::\s*'.join(re.escape(p) for part in parts for p in part.split('::'))
+            for crate in crates:
+                text = re.sub(r'(?<![\w:])(?:::\s*)?' + crate + r'\s*::\s*' + tail + r'\b',
+                              f"::{module['patch']}::{'::'.join(parts)}", text)
+        # A patch crate names itself by its name too (its helpers' imports do).
+        text += f'\nextern crate self as {name};\n'
+        lib.write_text(text, encoding='utf-8')
         used = set(IDENT.findall(text)) | set(EXTERN.findall(text)) | set(USED.findall(text))
         deps = []
         for crate in sorted(used):
-            if crate in names or crate in ('crate', 'self', 'super', 'std', 'core', 'alloc'):
+            if crate == name or crate in ('crate', 'self', 'super', 'std', 'core', 'alloc'):
+                continue
+            if crate in names:
+                deps.append(f'{crate} = {{ path = "../{crate}" }}')
                 continue
             if crate in local:
                 path = Path(shutil.os.path.relpath(local[crate], patches / name)).as_posix()

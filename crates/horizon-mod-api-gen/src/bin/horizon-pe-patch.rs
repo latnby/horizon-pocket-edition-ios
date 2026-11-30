@@ -172,6 +172,22 @@ fn with_imports(text: &str, traits: &[String]) -> Result<String, String> {
 }
 
 /// The module path, from the game crate's root, of the module the game file `file` holds.
+/// The library of the crate whose source file `file` is: the game crate (`horizon_client`: its
+/// lib.rs and game module), horizon_client_lib (the rest of crates/horizon-client/src), or the
+/// crate of crates/<name>/.
+fn crate_of(file: &str) -> Result<String, String> {
+    if let Some(rest) = file.strip_prefix("crates/horizon-client/src/") {
+        let game = rest == "lib.rs" || rest == "game.rs" || rest.starts_with("game/");
+        return Ok(if game { "horizon_client" } else { "horizon_client_lib" }.to_owned());
+    }
+    let name = file
+        .strip_prefix("crates/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(name, _)| name)
+        .ok_or_else(|| format!("{file} is not a source file of a crate"))?;
+    Ok(name.replace('-', "_"))
+}
+
 /// Its crate's: the game crate's game module, horizon_client_lib's (the rest of
 /// crates/horizon-client/src, rooted at client_lib.rs) or a lower crate's (crates/<name>/src).
 fn module_of(file: &str) -> Result<String, String> {
@@ -346,7 +362,11 @@ fn strings(value: &toml::Value, out: &mut Vec<String>) {
     }
 }
 
-fn extras(mods: &[Mod], traits: &mut BTreeMap<String, Vec<String>>) -> Result<patch::Extras, String> {
+fn extras(
+    mods: &[Mod],
+    traits: &mut BTreeMap<String, Vec<String>>,
+    placed: &mut Vec<serde_json::Value>,
+) -> Result<patch::Extras, String> {
     let mut extras = patch::Extras::default();
     let mut texts = Vec::new();
     for m in mods {
@@ -382,11 +402,20 @@ fn extras(mods: &[Mod], traits: &mut BTreeMap<String, Vec<String>>) -> Result<pa
             let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (source, added) = extension_traits(of, &name, &source, &own)?;
             let module = module_of(&file)?;
+            let krate = crate_of(&file)?;
+            let patch_name = patch::patch_crate(CRATE, &krate);
             let prefix = if module.is_empty() { String::new() } else { format!("{module}::") };
+            // By the patch crate's name: a mod's helper may be compiled in another crate's copy.
             traits
                 .entry(m.id.clone())
                 .or_default()
-                .extend(added.iter().map(|t| format!("crate::{prefix}{name}::{t}")));
+                .extend(added.iter().map(|t| format!("::{patch_name}::{prefix}{name}::{t}")));
+            placed.push(serde_json::json!({
+                "crate": krate,
+                "path": module,
+                "name": name,
+                "patch": patch_name,
+            }));
             modules.push(patch::SupportModule {
                 id: format!("{of}:{}", text(row, "id", of)?),
                 file,
@@ -450,7 +479,8 @@ fn run(
         }
     }
     let mut traits = BTreeMap::new();
-    let extras = extras(&mods, &mut traits)?;
+    let mut placed = Vec::new();
+    let extras = extras(&mods, &mut traits, &mut placed)?;
     let generated = patch::generate(source, CRATE, &targets, &extras, &index).map_err(|refused| {
         refused
             .iter()
@@ -547,6 +577,7 @@ fn run(
         "mixins": !targets.is_empty(),
         "copies": generated.patched.len(),
         "installs": installs,
+        "modules": placed,
     });
     write(
         &out.join("plan.json"),

@@ -97,14 +97,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The mods the last run left failing; the ones that passed are kept as they were
+          # (native-route-play run 46325808650).
           - part: a
-            mods: zoom classic_zoom veinminer appleskin armor_status biomecompass coords_hud dynamiclights enchantmenthints jade rightharvest
+            mods: biomecompass jade shulker_peek waymap connected_textures
           - part: b
-            mods: shulker_peek smartf3 status_effect_hud treefall waymap connected_textures atlas ayynoxs_map_pack chat_animation distant_horizons
-          - part: c
-            mods: elytratrails fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles invisible_frames jei
-          - part: d
-            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd serverify stuck waypoints
+            mods: ayynoxs_map_pack rmotd chat_animation mod_menu horizon_physics fence_perch
     env:
       PART_MODS: ${{ matrix.mods }}
     steps:
@@ -207,5 +205,6 @@ jobs:
             ${{ runner.temp }}/try/*/smoke.txt
             ${{ runner.temp }}/try/*/patch/plan.json
             ${{ runner.temp }}/try/*/pictures/
+            ${{ runner.temp }}/try/*/patch-src/*/src/lib.rs
           retention-days: 7
           if-no-files-found: ignore
