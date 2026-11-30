@@ -1046,11 +1046,6 @@ pub fn generate(
         });
     }
     for module in &extras.modules {
-        // Horizon PE: a support module of a lower crate no row patches a function of
-        // (ViaHorizon's in horizon-protocol): its crate's files are read first.
-        if let Some(krate) = lower_crate_of(&module.file) {
-            source.load(&krate);
-        }
         match support_module(&source, module) {
             Ok((path, tokens)) => {
                 // Horizon PE: in the mirror of the crate the module's file is in (a lower
@@ -1590,6 +1585,17 @@ fn support_module(
         .iter()
         .find(|(_, paths)| paths.iter().any(|path| path.ends_with(&module.file)))
         .map(|(name, _)| name.clone())
+        // Horizon PE: a file of a lower crate the index lists no function of (ViaHorizon's
+        // modules in horizon-protocol): its module path, from that crate's files, read here
+        // without loading them into `source` (the index's view of the crate stays as it is).
+        .or_else(|| {
+            let krate = lower_crate_of(&module.file)?;
+            crate::source::crate_files(source.root(), &krate)
+                .ok()?
+                .into_iter()
+                .find(|file| file.path.ends_with(&module.file))
+                .map(|file| file.module)
+        })
         .ok_or((
             "E_MIXIN_MODULE_DESTINATION",
             format!(
