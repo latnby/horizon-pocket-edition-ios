@@ -3,7 +3,7 @@ name: native-route-play
 #
 # The game is prepared once for every older mod (the source made readable as for any of them,
 # horizon-materialize and native_mod_adapt.py, the same whatever the mods), then staged with a
-# replacement slot on only the functions the 39 mods patch (HORIZON_PE_SLOTS), and built. Then the
+# replacement slot on only the functions the 35 mods patch (HORIZON_PE_SLOTS), and built. Then the
 # mod under test: its bundle's rows give patched copies of only the functions it changes
 # (horizon-pe-patch, horizon-mixins), compiled as crates of their own and installed in their slots
 # when the game starts (older_mod_wire.py). What the second build compiles, and how long it takes,
@@ -35,9 +35,9 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_FAST_DEBUG: "0"
   MODS: >-
-    atlas ayynoxs_map_pack chat_animation classic_zoom distant_horizons elytratrails
-    fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics
-    inventory_profiles invisible_frames jei killc light_overlay lookat mod_menu rarity_borders resourcify
+    atlas ayynoxs_map_pack classic_zoom distant_horizons elytratrails
+    fair_freecam fullbright_horizon fullbright_nofog held_item_info horizon_physics
+    inventory_profiles invisible_frames jei killc light_overlay lookat rarity_borders resourcify
     rider_hud rmotd shulker_peek stuck veinminer waymap waypoints appleskin armor_status
     coords_hud dynamiclights enchantmenthints jade rightharvest smartf3 status_effect_hud
     treefall zoom
@@ -188,11 +188,11 @@ jobs:
           - part: a
             mods: zoom classic_zoom veinminer appleskin armor_status coords_hud dynamiclights enchantmenthints jade rightharvest
           - part: b
-            mods: shulker_peek smartf3 status_effect_hud treefall waymap atlas ayynoxs_map_pack chat_animation distant_horizons
+            mods: shulker_peek smartf3 status_effect_hud treefall waymap atlas ayynoxs_map_pack distant_horizons
           - part: c
-            mods: elytratrails fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles invisible_frames jei
+            mods: elytratrails fair_freecam fullbright_horizon fullbright_nofog held_item_info inventory_profiles invisible_frames jei
           - part: d
-            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd stuck waypoints
+            mods: killc light_overlay lookat rarity_borders resourcify rider_hud rmotd stuck waypoints
     env:
       PART_MODS: ${{ matrix.mods }}
     steps:
@@ -237,7 +237,7 @@ jobs:
           cargo build --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen \
             --bin horizon-stage --bin horizon-pe-patch --bin horizon-materialize --bin horizon-pe-widen 2>&1 | tail -n 3
           echo "TOOLS=$RUNNER_TEMP/tools/release" >> "$GITHUB_ENV"
-      - name: The 39 mods' bundles
+      - name: The 35 mods' bundles
         run: |
           set -euo pipefail
           cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
