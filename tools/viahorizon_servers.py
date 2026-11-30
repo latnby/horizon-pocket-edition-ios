@@ -62,6 +62,18 @@ def server_jar(version, into):
     return jar, int(meta.get('javaVersion', {}).get('majorVersion', 8))
 
 
+def java_home(major):
+    """The Java the version asks for, else the nearest newer one installed (actions/setup-java's
+    JAVA_HOME_<n>_X64)."""
+    found = {}
+    for key, value in os.environ.items():
+        m = re.fullmatch(r'JAVA_HOME_(\d+)_X64', key, re.I)
+        if m and Path(value, 'bin', 'java').exists():
+            found[int(m.group(1))] = value
+    newer = sorted(n for n in found if n >= major)
+    return found[newer[0]] if newer else None
+
+
 def flat(version):
     """The flat world's level-type, as the version writes it."""
     parts = [int(p) for p in re.findall(r'\d+', version)[:2]]
@@ -74,9 +86,9 @@ class Server:
         self.version, self.folder = version, folder
         folder.mkdir(parents=True, exist_ok=True)
         jar, java = server_jar(version, folder)
-        home = os.environ.get(f'JAVA_HOME_{java}_X64')
+        home = java_home(java)
         if not home:
-            raise SystemExit(f'viahorizon_servers: {version} needs Java {java}: no JAVA_HOME_{java}_X64')
+            raise SystemExit(f'viahorizon_servers: {version} needs Java {java}: none installed (JAVA_HOME_<n>_X64)')
         # The user accepted Mojang's EULA for these local test servers (2026-11-30).
         (folder / 'eula.txt').write_text('# Accepted by the project owner for local CI test servers\neula=true\n')
         (folder / 'server.properties').write_text('\n'.join([

@@ -37,6 +37,27 @@ def statement(line: str) -> bool:
     return all(text.count(a) == text.count(b) for a, b in ("()", "[]", "{}"))
 
 
+def let_statement(lines: list[str], at: int) -> int:
+    """How many lines the `let` statement that starts at `lines[at]` takes when it spans several
+    (`let cape = if ... {` to `};`), its brackets closed and its last line ending it; 0 when it
+    is no such statement."""
+    first = lines[at]
+    if not first.startswith(" " * 8) or not first.strip().startswith("let ") or statement(first):
+        return 0
+    text = ""
+    for end in range(at, min(at + 40, len(lines))):
+        line = lines[end].strip()
+        if line.startswith("//"):
+            continue
+        text += line
+        balanced = all(text.count(a) == text.count(b) for a, b in ("()", "[]", "{}"))
+        if balanced and line.endswith(";"):
+            return end - at + 1
+        if balanced and end > at:
+            return 0
+    return 0
+
+
 def without_android(text: str) -> tuple[str, int]:
     lines = text.split("\n")
     out, gone, i = [], 0, 0
@@ -44,6 +65,11 @@ def without_android(text: str) -> tuple[str, int]:
         if lines[i].strip() == ANDROID and i + 1 < len(lines) and statement(lines[i + 1]):
             gone += 1
             i += 2
+            continue
+        # A `let` over several lines (update_remote_skins' wardrobe cape, which ViaHorizon hooks).
+        if lines[i].strip() == ANDROID and i + 1 < len(lines) and (span := let_statement(lines, i + 1)):
+            gone += 1
+            i += 1 + span
             continue
         out.append(lines[i])
         i += 1
@@ -74,14 +100,22 @@ def self_test() -> None:
         "        }",
         '        #[cfg(not(target_os = "android"))]',
         "        self.d();",
+        '        #[cfg(target_os = "android")]',
+        '        let cape = if self.e("cape") {',
+        "            self.f(cape)",
+        "        } else {",
+        "            None",
+        "        };",
+        "        self.g(cape);",
         "    }",
         '    #[cfg(target_os = "android")]',
         "    fn only(&self);",
         "}",
     ])
     new, gone = without_android(text)
-    assert gone == 1, gone
+    assert gone == 2, gone
     assert "wardrobe" not in new and "self.a();\n        #[cfg" in new
+    assert "self.f(cape)" not in new and "        self.d();\n        self.g(cape);" in new
     # A block, another condition and an item keep their attribute.
     assert new.count(ANDROID) == 2 and "self.d();" in new and "fn only" in new
     assert without_android(new) == (new, 0)

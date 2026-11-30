@@ -40,7 +40,6 @@ jobs:
             libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev xvfb xauth mesa-vulkan-drivers libvulkan1 zstd
           bash tools/ci/rustup_install.sh --profile minimal
       - uses: actions/setup-java@v4
-        if: ${{ !cancelled() }}
         with:
           distribution: temurin
           java-version: '25'
@@ -166,6 +165,7 @@ jobs:
           python3 tools/older_mod_smoke.py --xvfb --offscreen --mod "$MOD" --pictures "$RUNNER_TEMP/pictures" \
             --client target/fast/horizon-client --resources "$RUNNER_TEMP/resources" | tee "$RUNNER_TEMP/smoke-$MOD.txt"
       - uses: actions/setup-java@v4
+        if: ${{ !cancelled() }}
         with:
           distribution: temurin
           java-version: |
