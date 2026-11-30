@@ -20,6 +20,7 @@ on:
       - tools/older_mod_base.py
       - tools/older_mod_try.sh
       - tools/older_mod_features.py
+      - tools/viahorizon_servers.py
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-patch.rs
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-widen.rs
 permissions:
@@ -200,6 +201,30 @@ jobs:
             cat "$RUNNER_TEMP/results.txt"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      # ViaHorizon, the last mod of part d (the game is still built with it): joins real vanilla
+      # servers of older versions (tools/viahorizon_servers.py; the user accepted Mojang's EULA
+      # for these local test servers).
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.part == 'd' }}
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+            21
+            25
+      - name: ViaHorizon joins older servers
+        if: ${{ matrix.part == 'd' }}
+        run: |
+          set -uo pipefail
+          if ! grep -q '^viahorizon: built' "$RUNNER_TEMP/results.txt"; then
+            echo "::warning::ViaHorizon did not build: no server was joined"
+            exit 0
+          fi
+          python3 tools/viahorizon_servers.py --client "$RUNNER_TEMP/base/target/fast/horizon-client" --resources "$RUNNER_TEMP/resources" --work "$RUNNER_TEMP/servers" 1.8.9 1.12.2 1.16.5 1.20.4 1.21.1 26.3 2>&1 | tee "$RUNNER_TEMP/servers.txt"
+          code=${PIPESTATUS[0]}
+          { echo '### ViaHorizon on older servers'; echo '```'; grep -E '^[0-9][^ ]*: |versions passed' "$RUNNER_TEMP/servers.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
@@ -212,5 +237,7 @@ jobs:
             ${{ runner.temp }}/try/*/patch/plan.json
             ${{ runner.temp }}/try/*/pictures/
             ${{ runner.temp }}/try/*/patch-src/*/src/lib.rs
+            ${{ runner.temp }}/servers.txt
+            ${{ runner.temp }}/servers/*/*.log
           retention-days: 7
           if-no-files-found: ignore
