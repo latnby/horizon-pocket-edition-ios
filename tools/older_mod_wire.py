@@ -31,6 +31,72 @@ DESKTOP_START = 'let startup = horizon_client::entry::prepare();'
 IOS_START = 'let (entries, slots, native) = crate::built_mods::built();'
 
 
+def mirror_globs(text, original, own):
+    """A lower crate's patch mirrors that crate's modules with what they define, not what they
+    re-export (`crate::text` of horizon_client_lib is a `pub use`): each mirror module, and the
+    root, also re-exports its original module whole (`pub use ::horizon_client_lib::lan::hub::*`),
+    which the names the mirror defines shadow. Mirror modules are the generator's `pub mod NAME {`
+    outside any module of a mod's own (`own`, which the mod's code declares as it likes)."""
+    out, i, depth, stack, inserts = [], 0, 0, [], []
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith('//', i):
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith('/*', i):
+            j = text.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        m = re.match(r'b?r(#*)"', text[i:i + 12])
+        if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')):
+            close = '"' + m.group(1)
+            j = text.find(close, i + len(m.group(0)))
+            i = n if j < 0 else j + len(close)
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == '\\' else 1
+            i += 1
+            continue
+        if c == "'":
+            if i + 1 < n and text[i + 1] == '\\':
+                j = text.find("'", i + 2)
+                i = n if j < 0 else j + 1
+                continue
+            if i + 2 < n and text[i + 2] == "'":
+                i += 3
+                continue
+            i += 1
+            continue
+        if c == '{':
+            depth += 1
+            head = re.search(r'(pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*$', text[max(0, i - 120):i])
+            foreign = bool(stack) and stack[-1][2]
+            if head:
+                name = head.group(2)
+                mirror = head.group(1) is not None and head.group(1).strip() == 'pub' \
+                    and name not in own and not name.startswith('__') and not foreign
+                stack.append((depth, name, not mirror))
+                if mirror:
+                    path = '::'.join(s[1] for s in stack)
+                    inserts.append((i + 1, f' #[allow(unused_imports)] pub use ::{original}::{path}::*; '))
+            i += 1
+            continue
+        if c == '}':
+            if stack and stack[-1][0] == depth:
+                stack.pop()
+            depth -= 1
+            i += 1
+            continue
+        i += 1
+    for at, insert in sorted(inserts, reverse=True):
+        text = text[:at] + insert + text[at:]
+    return text + f'\n#[allow(unused_imports)]\npub use ::{original}::*;\n'
+
+
 def fail(why):
     sys.exit(f'older_mod_wire: {why}')
 
@@ -104,6 +170,10 @@ def main():
             for crate in crates:
                 text = re.sub(r'(?<![\w:])(?:::\s*)?' + crate + r'\s*::\s*' + tail + r'\b',
                               f"::{module['patch']}::{'::'.join(parts)}", text)
+        # A lower crate's mirror re-exports what its original modules re-export.
+        if name.startswith('horizon_patch_'):
+            own = {m['name'] for m in plan.get('modules', [])}
+            text = mirror_globs(text, 'horizon_' + name[len('horizon_patch_'):], own)
         # A patch crate names itself by its name too (its helpers' imports do).
         text += f'\nextern crate self as {name};\n'
         lib.write_text(text, encoding='utf-8')

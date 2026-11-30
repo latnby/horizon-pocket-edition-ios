@@ -21,6 +21,7 @@ on:
       - tools/older_mod_try.sh
       - tools/older_mod_features.py
       - crates/horizon-mod-api-gen/src/bin/horizon-pe-patch.rs
+      - crates/horizon-mod-api-gen/src/bin/horizon-pe-widen.rs
 permissions:
   contents: read
   actions: read
@@ -97,12 +98,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The mods the last run left failing; the ones that passed are kept as they were
-          # (native-route-play run 46325808650).
           - part: a
-            mods: biomecompass jade shulker_peek waymap connected_textures
+            mods: zoom classic_zoom veinminer appleskin armor_status biomecompass coords_hud dynamiclights enchantmenthints jade rightharvest
           - part: b
-            mods: ayynoxs_map_pack rmotd chat_animation mod_menu horizon_physics fence_perch rightharvest serverify
+            mods: shulker_peek smartf3 status_effect_hud treefall waymap connected_textures atlas ayynoxs_map_pack chat_animation distant_horizons
+          - part: c
+            mods: elytratrails fair_freecam fence_perch fullbright_horizon fullbright_nofog held_item_info horizon_physics inventory_profiles invisible_frames jei
+          - part: d
+            mods: killc light_overlay lookat mod_menu rarity_borders resourcify rider_hud rmotd serverify stuck waypoints
     env:
       PART_MODS: ${{ matrix.mods }}
     steps:
@@ -145,7 +148,7 @@ jobs:
           set -euo pipefail
           zstd -dc "$RUNNER_TEMP/got/resources.tar.zst" | tar -C "$RUNNER_TEMP" -xf -
           cargo build --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen \
-            --bin horizon-stage --bin horizon-pe-patch --bin horizon-materialize 2>&1 | tail -n 3
+            --bin horizon-stage --bin horizon-pe-patch --bin horizon-materialize --bin horizon-pe-widen 2>&1 | tail -n 3
           echo "TOOLS=$RUNNER_TEMP/tools/release" >> "$GITHUB_ENV"
       - name: The 42 mods' bundles
         run: |

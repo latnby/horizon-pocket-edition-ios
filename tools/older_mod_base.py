@@ -19,10 +19,11 @@ Steps, in this order, each refused by name if the source is not what it expects:
   2. the bundles pointed at where things are (packaging/android/native_mod_adapt.py), and the
      Android-only statements of the functions they patch left out (native_stage_cfg.py);
   3. what a crate of its own can't reach made reachable, without changing what the game does: a
-     module whose file is test-only (`#![cfg(test)]`) declared test-only where it is declared, and
-     a `thread_local!` static of the game crate made `pub` (the staging pass widens every other
-     item, but not one a macro declares); the game crate's rule against unsafe code (off Android)
-     goes, as the slots' code is unsafe;
+     module whose file is test-only (`#![cfg(test)]`) declared test-only where it is declared,
+     every item of the crates a patched function may be in `pub` (horizon-pe-widen), and a
+     `thread_local!` static of the game crate `pub` (a macro declares it); the lower crates'
+     functions the mods patch marked replaceable; the game crate's rule against unsafe code (off
+     Android) goes, as the slots' code is unsafe;
   4. the staging pass with slots on the bundles' functions only (HORIZON_PE_SLOTS).
 """
 import json
@@ -36,9 +37,6 @@ from pathlib import Path
 FORBID = '#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
 DECLARED = re.compile(r'^(\s*)(#\[path\s*=\s*"([^"]+)"\]\s*\n?\s*)?((?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;)', re.M)
 LOCAL = re.compile(r'\bpub\((?:super|crate|in [^)]*|self)\)\s+static\b')
-RESTRICTED = re.compile(r'\bpub\((?:super|crate|self|in [^)]*)\)')
-MACRO = re.compile(r'macro_rules!\s*(\w+)')
-USE = re.compile(r'\bpub\((?:super|crate|self|in [^)]*)\)\s+use\b[^;]*;', re.S)
 
 
 def fail(why):
@@ -124,42 +122,6 @@ def widen_thread_locals(base):
     return widened
 
 
-def widen_restricted(base):
-    """What the game declares `pub(super)`, `pub(crate)` or `pub(in …)`, `pub`: a crate of its
-    own copies a function into a mirror of its module and names what that module names, which the
-    staging pass makes reachable only for the items it lists. Visibility only: what is compiled is
-    the same. A restricted `use` of a `macro_rules!` macro keeps its visibility, since a macro
-    that is not exported can't be made public by a `use`."""
-    src = base / 'crates/horizon-client/src'
-    files = [f for f in src.rglob('*.rs')]
-    macros = set()
-    for file in files:
-        macros.update(MACRO.findall(file.read_text(encoding='utf-8')))
-    widened = 0
-    for file in files:
-        text = file.read_text(encoding='utf-8')
-        if 'pub(' not in text:
-            continue
-        kept = []
-
-        def keep_macro_uses(m):
-            names = set(re.findall(r'\b(\w+)\b', m.group(0)))
-            if names & macros:
-                kept.append(m.group(0))
-                return f'\0KEPT{len(kept) - 1}\0'
-            return m.group(0)
-
-        guarded = USE.sub(keep_macro_uses, text)
-        count = len(RESTRICTED.findall(guarded))
-        new = RESTRICTED.sub('pub', guarded)
-        for i, original in enumerate(kept):
-            new = new.replace(f'\0KEPT{i}\0', original)
-        if new != text:
-            file.write_text(new, encoding='utf-8')
-            widened += count
-    return widened
-
-
 def lower_files(base, krate):
     """The source files of the lower crate `krate` (its library's name), and its root."""
     if krate == 'horizon_client_lib':
@@ -232,7 +194,10 @@ def main():
     run([sys.executable, str(checkout / 'packaging/ios/native_stage_cfg.py'), str(base), str(bundles)])
     print(mark_test_modules(base), 'test-only module declarations marked')
     print(widen_thread_locals(base), 'thread-local statics made pub')
-    print(widen_restricted(base), 'restricted visibilities made pub')
+    # Every item of the crates a mod's patched function may be in, public: the copies are
+    # compiled in crates of their own, which name the game's items from outside.
+    print(run([str(tools / 'horizon-pe-widen'), str(base / 'crates/horizon-client/src'),
+               str(base / 'crates/horizon-client-render/src')]).strip())
     lib = base / 'crates/horizon-client/src/lib.rs'
     lines = lib.read_text(encoding='utf-8').split('\n')
     if lines.count(FORBID) != 1:

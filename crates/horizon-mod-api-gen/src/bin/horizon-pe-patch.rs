@@ -154,6 +154,16 @@ fn own_types(texts: &[String]) -> std::collections::BTreeSet<String> {
     types.0
 }
 
+/// The traits (`crate|path`) declared in the crate `krate`, by path.
+fn in_crate(traits: &[String], krate: &str) -> Vec<String> {
+    traits
+        .iter()
+        .filter_map(|t| t.split_once('|'))
+        .filter(|(c, _)| *c == krate)
+        .map(|(_, path)| path.to_owned())
+        .collect()
+}
+
 /// `text` with `use` of `traits` after its inner attributes.
 fn with_imports(text: &str, traits: &[String]) -> Result<String, String> {
     use quote::{ToTokens, quote};
@@ -409,7 +419,7 @@ fn extras(
             traits
                 .entry(m.id.clone())
                 .or_default()
-                .extend(added.iter().map(|t| format!("::{patch_name}::{prefix}{name}::{t}")));
+                .extend(added.iter().map(|t| format!("{krate}|::{patch_name}::{prefix}{name}::{t}")));
             placed.push(serde_json::json!({
                 "crate": krate,
                 "path": module,
@@ -424,9 +434,12 @@ fn extras(
                 public: row.get("visibility").and_then(toml::Value::as_str) == Some("pub"),
             });
         }
-        // Each of the mod's modules may call the methods another of them adds.
-        let own_traits = traits.get(&m.id).cloned().unwrap_or_default();
+        // Each of the mod's modules may call the methods another of them adds, in its own crate
+        // (an import from another crate's patch would make the crates depend on each other).
+        let all = traits.get(&m.id).cloned().unwrap_or_default();
         for mut module in modules {
+            let here = crate_of(&module.file)?;
+            let own_traits = in_crate(&all, &here);
             module.text = with_imports(&module.text, &own_traits)
                 .map_err(|e| format!("{of}: {}: {e}", module.name))?;
             extras.modules.push(module);
@@ -536,9 +549,10 @@ fn run(
             row.insert("target".into(), (*copy).into());
             let from = m.dir.join(&helper);
             let bytes = fs::read_to_string(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-            let own = traits.get(&m.id).map(Vec::as_slice).unwrap_or_default();
-            let bytes =
-                import_traits(&bytes, own).map_err(|e| format!("{}: {e}", from.display()))?;
+            let all = traits.get(&m.id).cloned().unwrap_or_default();
+            let here = target.split("::").next().unwrap_or_default();
+            let bytes = import_traits(&bytes, &in_crate(&all, here))
+                .map_err(|e| format!("{}: {e}", from.display()))?;
             write(&dir.join(&helper), &bytes)?;
             aimed.push(toml::Value::Table(row));
         }
