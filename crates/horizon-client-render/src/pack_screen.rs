@@ -29,9 +29,9 @@ fn drop_info(data: bool) -> Text {
     if cfg!(target_os = "ios") {
         // The Files app shows the game folder as "Horizon PE" (On My iPhone).
         Text::literal(if data {
-            "Put data packs in Horizon PE/datapacks, mods in Horizon PE/horizon-mods (Files app)"
+            "把数据包放进 Horizon PE/datapacks，模组放进 Horizon PE/horizon-mods（在「文件」App 里）"
         } else {
-            "Put packs in Horizon PE/resourcepacks (Files app)"
+            "把包放进 Horizon PE/resourcepacks（在「文件」App 里）"
         })
     } else if cfg!(target_os = "android") {
         Text::literal(phone_drop_info(data, phone_game_folder().as_deref()))
